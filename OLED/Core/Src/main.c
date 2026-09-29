@@ -98,49 +98,54 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   int cursor = 0;
+  GPIO_PinState last_key = GPIO_PIN_SET;
   while (1)
     {
+      GPIO_PinState key = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9);
 
-  	  OLED_ShowString(1,1,"LED Control");
-  	  OLED_ShowString(1,3,"Information");
-  	  OLED_ShowString(1,5,"Line Follow");
-  	  OLED_ShowString(1,7,"Extension");
+      if(key == GPIO_PIN_RESET && last_key == GPIO_PIN_SET)
+      {
+          HAL_Delay(20);
+          if(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+          {
+              cursor++;
+              if(cursor > 3)
+              {
+                  cursor = 0;
+              }
+              HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+          }
+          last_key = GPIO_PIN_RESET;
+      }
+      else if(key == GPIO_PIN_SET)
+      {
+          last_key = GPIO_PIN_SET;
+      }
 
-  	  if(cursor == 0)
-  	      {
-  	          OLED_ShowString(0, 1, ">");
-  	      }
-  	      else if(cursor == 1)
-  	      {
-  	          OLED_ShowString(0, 3, ">");
-  	      }
-  	      else if(cursor == 2)
-  	      {
-  	          OLED_ShowString(0, 5, ">");
-  	      }
-  	      else if(cursor == 3)
-  	      {
-  	          OLED_ShowString(0, 7, ">");
-  	      }
+      OLED_Clear();
+      OLED_ShowString(1,1,"LED Control");
+      OLED_ShowString(1,3,"Information");
+      OLED_ShowString(1,5,"Line Follow");
+      OLED_ShowString(1,7,"Extension");
 
-  	  if (HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_9) == GPIO_PIN_RESET)
-  	      {
-  	          HAL_Delay(20);
+      if(cursor == 0)
+      {
+          OLED_ShowString(0, 1, ">");
+      }
+      else if(cursor == 1)
+      {
+          OLED_ShowString(0, 3, ">");
+      }
+      else if(cursor == 2)
+      {
+          OLED_ShowString(0, 5, ">");
+      }
+      else if(cursor == 3)
+      {
+          OLED_ShowString(0, 7, ">");
+      }
 
-  	          if (HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_9) == GPIO_PIN_RESET)
-  	          {
-  	              cursor++;
-  	              OLED_Clear();
-
-  	              if(cursor > 3)
-  	              {
-  	                  cursor = 0;
-  	              }
-
-  	              while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET);
-  	          }
-  	      }
-  	  OLED_Update();
+      OLED_Update();
     }
 
 
