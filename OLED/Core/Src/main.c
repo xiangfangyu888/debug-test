@@ -98,55 +98,211 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   int cursor = 0;
-  GPIO_PinState last_key = GPIO_PIN_SET;
-  while (1)
-    {
-      GPIO_PinState key = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9);
+  int page = 0;
+  int x =0;
+  GPIO_PinState last_key1 = GPIO_PIN_SET;
+  GPIO_PinState last_key2 = GPIO_PIN_SET;
+  back:
+  	  page = 0;
+      last_key1 = GPIO_PIN_SET;
+      last_key2 = GPIO_PIN_SET;
 
-      if(key == GPIO_PIN_RESET && last_key == GPIO_PIN_SET)
-      {
-          HAL_Delay(20);
-          if(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
-          {
-              cursor++;
-              if(cursor > 3)
-              {
-                  cursor = 0;
-              }
-              HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
-          }
-          last_key = GPIO_PIN_RESET;
-      }
-      else if(key == GPIO_PIN_SET)
-      {
-          last_key = GPIO_PIN_SET;
-      }
+	  while (1)
+		{
+		  page = 0;
+		  GPIO_PinState key1 = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9);
 
-      OLED_Clear();
-      OLED_ShowString(1,1,"LED Control");
-      OLED_ShowString(1,3,"Information");
-      OLED_ShowString(1,5,"Line Follow");
-      OLED_ShowString(1,7,"Extension");
+		  if(key1 == GPIO_PIN_RESET && last_key1 == GPIO_PIN_SET)
+		  {
+			  HAL_Delay(40);
+			  if(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+			  {
+				  cursor++;
+				  if(cursor > 3)
+				  {
+					  cursor = 0;
+				  }
+				  HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+			  }
+			  last_key1 = GPIO_PIN_RESET;
+		  }
+		  else if(key1 == GPIO_PIN_SET)
+		  {
+			  last_key1 = GPIO_PIN_SET;
+		  }
+		  GPIO_PinState key2 = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8);
 
-      if(cursor == 0)
-      {
-          OLED_ShowString(0, 1, ">");
-      }
-      else if(cursor == 1)
-      {
-          OLED_ShowString(0, 3, ">");
-      }
-      else if(cursor == 2)
-      {
-          OLED_ShowString(0, 5, ">");
-      }
-      else if(cursor == 3)
-      {
-          OLED_ShowString(0, 7, ">");
-      }
+		  if(key2 == GPIO_PIN_RESET && last_key2 == GPIO_PIN_SET)
+		  {
+			  HAL_Delay(40);
+			  if(HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8) == GPIO_PIN_RESET)
+			  {
+				  cursor--;
+				  if(cursor < 0)
+				  {
+					  cursor = 3;
+				  }
+				  HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+			  }
+					last_key2 = GPIO_PIN_RESET;
+		  }
+		  else if(key2 == GPIO_PIN_SET)
+		  {
+			  last_key2 = GPIO_PIN_SET;
+		  }
 
-      OLED_Update();
-    }
+		  OLED_Clear();
+		  OLED_ShowString(1,1,"LED Control");
+		  OLED_ShowString(1,3,"Information");
+		  OLED_ShowString(1,5,"Line Follow");
+		  OLED_ShowString(1,7,"Extension");
+
+		  if(cursor == 0)
+		  {
+			  OLED_ShowString(0, 1, ">");
+		  }
+		  else if(cursor == 1)
+		  {
+			  OLED_ShowString(0, 3, ">");
+		  }
+		  else if(cursor == 2)
+		  {
+			  OLED_ShowString(0, 5, ">");
+		  }
+		  else if(cursor == 3)
+		  {
+			  OLED_ShowString(0, 7, ">");
+		  }
+		  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_SET)
+		  {
+			  if (cursor == 0)
+			  {
+				  page = 1;
+				  while(1)
+				  {
+					  if(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+					  {
+						  HAL_Delay(40);
+						  if(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+						  {
+							  goto back;
+						  }
+
+					  }
+					  OLED_Clear();
+					  OLED_ShowString(1,1,"mode1");
+					  OLED_ShowString(1,3,"mode2");
+					  OLED_ShowString(1,5,"LED1:off");
+					  OLED_ShowString(1,7,"LED2:off");
+
+									  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+									  {
+										  HAL_Delay(40);
+										  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+										  {
+											  while (1)
+											  {
+												  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+												  {
+													  HAL_Delay(40);
+													  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+														  {
+														  	  HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_3);
+														  	  HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_4);
+														  	  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_3) == GPIO_PIN_RESET)
+														  	  {
+														  		  	OLED_Clear();
+														  			OLED_ShowString(1,1,"mode1");
+														  			OLED_ShowString(1,3,"mode2");
+														  			OLED_ShowString(1,5,"LED1:on");
+														  			OLED_ShowString(1,7,"LED2:on");
+														  			OLED_Update();
+														  	  }
+														  	  else
+														  	  {
+														  		  OLED_Clear();
+														  		  OLED_ShowString(1,1,"mode1");
+														  		  OLED_ShowString(1,3,"mode2");
+														  		  OLED_ShowString(1,5,"LED1:off");
+														  		  OLED_ShowString(1,7,"LED2:off");
+														  		  OLED_Update();
+
+														  	  }
+														  }
+												  }
+												  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8) == GPIO_PIN_RESET)
+												  {
+													  HAL_Delay(40);
+													  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8) == GPIO_PIN_RESET)
+													  {
+														  x = 1;
+														  break;
+													  }
+
+											      }
+										      }
+										  }
+									  }
+
+									  if (x == 1 )
+									  {
+
+											HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3,GPIO_PIN_RESET);
+											HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4,GPIO_PIN_RESET);
+											int blink_last = HAL_GetTick();
+											int blinking = 0;
+											while(1)
+											{
+												if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+												{
+													HAL_Delay(20);
+													if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+													{
+														HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3,GPIO_PIN_RESET);
+														HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4,GPIO_PIN_RESET);
+														goto back;
+													}
+												}
+												if (HAL_GetTick()-blink_last >= 1000)
+												{
+													blink_last = HAL_GetTick();
+													blinking = !blinking;
+													if (blinking)
+													{
+														HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_SET);
+														HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4, GPIO_PIN_RESET);
+														OLED_Clear();
+														OLED_ShowString(1,1,"mode1");
+														OLED_ShowString(1,3,"mode2");
+														OLED_ShowString(1,5,"LED1:on");
+														OLED_ShowString(1,7,"LED2:off");
+														OLED_Update();
+													}
+													else
+													{
+														HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_RESET);
+														HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4, GPIO_PIN_SET);
+														OLED_Clear();
+														OLED_ShowString(1,1,"mode1");
+														OLED_ShowString(1,3,"mode2");
+														OLED_ShowString(1,5,"LED1:off");
+														OLED_ShowString(1,7,"LED2:on");
+														OLED_Update();
+													}
+												}
+											}
+									  }
+					  OLED_Update();
+
+				  }
+
+
+
+			  }
+
+		   }
+		   OLED_Update();
+		}
 
 
 
@@ -243,11 +399,14 @@ static void MX_GPIO_Init(void)
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOC_CLK_ENABLE();
-  __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOA_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3|GPIO_PIN_4, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : PC13 */
   GPIO_InitStruct.Pin = GPIO_PIN_13;
@@ -256,11 +415,30 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : PA9 */
-  GPIO_InitStruct.Pin = GPIO_PIN_9;
+  /*Configure GPIO pin : PB15 */
+  GPIO_InitStruct.Pin = GPIO_PIN_15;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : PA8 PA9 */
+  GPIO_InitStruct.Pin = GPIO_PIN_8|GPIO_PIN_9;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PA10 */
+  GPIO_InitStruct.Pin = GPIO_PIN_10;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : PB3 PB4 */
+  GPIO_InitStruct.Pin = GPIO_PIN_3|GPIO_PIN_4;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
