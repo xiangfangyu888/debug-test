@@ -22,6 +22,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "oled.h"
+#include <string.h>
+#include <stdio.h>
 
 /* USER CODE END Includes */
 
@@ -43,6 +45,8 @@
 /* Private variables ---------------------------------------------------------*/
 I2C_HandleTypeDef hi2c1;
 
+UART_HandleTypeDef huart1;
+
 /* USER CODE BEGIN PV */
 
 /* USER CODE END PV */
@@ -51,6 +55,7 @@ I2C_HandleTypeDef hi2c1;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
+static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -90,26 +95,32 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_I2C1_Init();
+  MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
   OLED_Init();
+
+  /* I2C鑷锛氬湴鍧€/鎺ョ嚎鏈夐棶棰樻椂鐢≒C13闂伅鎻愮ず锛屽苟閫氳繃涓插彛杈撳嚭鍘熷洜
+   * 涓插彛绾胯鎺ュ湪 PB6(TX)/PB7(RX) 涓婃墠鐪嬪緱鍒拌緭鍑?
+   * 鎱㈤棯3娆?= I2C鍦板潃涓嶅锛屽揩闂?0娆?= 灞忔病鏈夊簲绛旓紙鏌ユ帴绾?涓婃媺/渚涚數锛?
+   */
+  OLED_Diagnose();
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   int cursor = 0;
-  int page = 0;
-  int x =0;
+  int x = 0;
+  int32_t a = 0;
   GPIO_PinState last_key1 = GPIO_PIN_SET;
   GPIO_PinState last_key2 = GPIO_PIN_SET;
   back:
-  	  page = 0;
       last_key1 = GPIO_PIN_SET;
       last_key2 = GPIO_PIN_SET;
+      a = 0;
 
 	  while (1)
 		{
-		  page = 0;
 		  GPIO_PinState key1 = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9);
 
 		  if(key1 == GPIO_PIN_RESET && last_key1 == GPIO_PIN_SET)
@@ -152,10 +163,10 @@ int main(void)
 		  }
 
 		  OLED_Clear();
-		  OLED_ShowString(1,1,"LED Control");
-		  OLED_ShowString(1,3,"Information");
-		  OLED_ShowString(1,5,"Line Follow");
-		  OLED_ShowString(1,7,"Extension");
+		  OLED_ShowString(10,1,"LED Control");
+		  OLED_ShowString(10,3,"Information");
+		  OLED_ShowString(10,5,"Line Follow");
+		  OLED_ShowString(10,7,"Extension");
 
 		  if(cursor == 0)
 		  {
@@ -177,7 +188,6 @@ int main(void)
 		  {
 			  if (cursor == 0)
 			  {
-				  page = 1;
 				  while(1)
 				  {
 					  if(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
@@ -299,10 +309,127 @@ int main(void)
 
 
 			  }
+			  else if (cursor == 1)
+			  {
+				  while (1)
+				  {
+
+					  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+					  {
+						  HAL_Delay(40);
+						  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+						  {
+							  goto back;
+						  }
+					  }
+
+					  OLED_Clear();
+					  OLED_ShowString(1,1,"xiangfangyu");
+					  OLED_ShowString(1,3,"32602377");
+					  OLED_ShowString(1,5,"a = ");
+					  OLED_Number(25,5,a);
+					  OLED_Update();
+					  uint8_t  data;
+					  int fu = 0;
+					  int sum = 0;
+					  char order[20] = {0};
+					  int i = 0;
+					  int T = 0;
+					  while(HAL_UART_Receive(&huart1,&data,1,200)==HAL_OK)
+					  {
+
+							  if (data>='0' && data<='9' )
+							  {
+								  sum = sum*10 + (data - '0');
+								  if (fu == 1 && T == 0 )
+								  {
+									  a = -sum;
+									  sum = -sum;
+									  T = 1;
+								  }
+								  else
+								  {
+									  a = sum;
+								  }
+							  }
+							  else if (data == '-')
+							  {
+								  fu = 1;
+							  }
+							  else
+							  {
+								  order[i] = data;
+								  i++;
+							  }
+					  }
+					  while (1)
+					  {
+						  order[5] = '\0';
+
+						  if (strcmp((char *)order,"GET A") == 0)
+						  {
+							  sprintf(order,"%ld\r\n",(long)a);
+							  HAL_UART_Transmit(&huart1,(uint8_t *)order,strlen(order),HAL_MAX_DELAY);
+							  break;
+						  }
+						  if (order[0] == 0)
+						  {
+							  break;
+						  }
+					  }
+
+
+
+
+
+
+
+
+			  }
 
 		   }
+			  else if (cursor == 2)
+			  {
+				  while (1)
+				  {
+					  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+					  {
+						  HAL_Delay(40);
+						  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+						  {
+							  goto back;
+						  }
+					  }
+					  OLED_Clear();
+					  OLED_ShowString(1,1,"Line Follow");
+					  OLED_ShowString(1,3,"S1:");
+					  OLED_ShowString(1,5,"S2:");
+					  OLED_ShowString(1,7,"S3:");
+					  OLED_Update();
+				  }
+			  }
+			  else if (cursor == 3)
+			  {
+				  while (1)
+				  {
+					  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+					  {
+						  HAL_Delay(40);
+						  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+						  {
+							  goto back;
+						  }
+					  }
+					  OLED_Clear();
+					  OLED_ShowString(1,1,"Extension");
+					  OLED_ShowString(1,3,"Setting");
+					  OLED_ShowString(1,5,"Remote");
+					  OLED_ShowString(1,7,"About");
+					  OLED_Update();
+				  }
+			  }
+		  }
 		   OLED_Update();
-		}
 
 
 
@@ -314,6 +441,7 @@ int main(void)
     /* USER CODE BEGIN 3 */
 }
   /* USER CODE END 3 */
+}
 
 /**
   * @brief System Clock Configuration
@@ -386,6 +514,39 @@ static void MX_I2C1_Init(void)
 }
 
 /**
+  * @brief USART1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_USART1_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART1_Init 0 */
+
+  /* USER CODE END USART1_Init 0 */
+
+  /* USER CODE BEGIN USART1_Init 1 */
+
+  /* USER CODE END USART1_Init 1 */
+  huart1.Instance = USART1;
+  huart1.Init.BaudRate = 115200;
+  huart1.Init.WordLength = UART_WORDLENGTH_8B;
+  huart1.Init.StopBits = UART_STOPBITS_1;
+  huart1.Init.Parity = UART_PARITY_NONE;
+  huart1.Init.Mode = UART_MODE_TX_RX;
+  huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart1.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART1_Init 2 */
+
+  /* USER CODE END USART1_Init 2 */
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -403,14 +564,14 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOA_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3|GPIO_PIN_4, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : PC13 */
   GPIO_InitStruct.Pin = GPIO_PIN_13;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
