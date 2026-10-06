@@ -92,6 +92,28 @@ int main(void)
   /* USER CODE BEGIN 2 */
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
+  int s1,s2,s3,s4,s5;
+  int start = 0;
+  void LeftMotor_Forward(void)
+  {
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
+  }
+  void RightMotor_Forward(void)
+  {
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_SET);
+  }
+  void LeftMotor_Back(void)
+  {
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_SET);
+  }
+  void RightMotor_Back(void)
+  {
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
+  }
 
   /* USER CODE END 2 */
 
@@ -99,17 +121,87 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_SET);
-	  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
-	  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
-	  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11 , GPIO_PIN_RESET);
+	  s1 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_0);
+	  s2 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_1);
+	  s3 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_2);
+	  s4 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_3);
+	  s5 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_4);
 
-	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 500);
-	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 500);
-	  HAL_Delay(3000);
-	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
-	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
-	  HAL_Delay(2000);
+
+		  if (s1 == 1 && s2 == 1 && s3 == 0 && s4 == 1 && s5 == 1)
+	      {
+	          LeftMotor_Forward();
+	          RightMotor_Forward();
+	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 500);
+	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 540);
+	          start = 1;
+	      }
+		  else if (s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && start == 1)
+		  {
+			  LeftMotor_Forward();
+			  RightMotor_Forward();
+			  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
+			  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
+		  }
+
+	      // 黑线偏左 → 左轮慢，右轮快
+	      else if (s2 == 0 && s1 != 0 )
+	      {
+	          LeftMotor_Forward();
+	          RightMotor_Forward();
+	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 400);
+	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 640);
+	      }
+	      else if (s1 == 0 && s2 == 0 )
+	      {
+	    	  LeftMotor_Forward();
+	    	  RightMotor_Forward();
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 300);
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 740);
+	      }
+	      else if (s1 == 0 && s2 != 0 )
+	      {
+	    	  LeftMotor_Forward();
+	    	  RightMotor_Forward();
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 300);
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 800);
+	      }
+	      // 黑线偏右 → 左轮快，右轮慢
+	      else if (s4 == 0 && s5 !=0)
+	      {
+	          LeftMotor_Forward();
+	          RightMotor_Forward();
+	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 600);
+	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 440);
+	      }
+	      else if (s5 == 0 && s4 == 0)
+	      {
+	    	  LeftMotor_Forward();
+	    	  RightMotor_Forward();
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 700);
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 340);
+	      }
+	      else if (s5 == 0 && s4 != 0 )
+	      {
+	    	  LeftMotor_Forward();
+	    	  RightMotor_Forward();
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 800);
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 340);
+	      	      }
+	      else
+	      {
+	    	  LeftMotor_Forward();
+	    	  RightMotor_Forward();
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 400);
+	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 440);
+	      }
+
+	      HAL_Delay(10);
+	  }
+
+
+
+
 
 
 
@@ -118,7 +210,6 @@ int main(void)
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
-}
 
 /**
   * @brief System Clock Configuration
@@ -203,7 +294,7 @@ static void MX_TIM1_Init(void)
     Error_Handler();
   }
   sConfigOC.OCMode = TIM_OCMODE_PWM1;
-  sConfigOC.Pulse = 500;
+  sConfigOC.Pulse = 0;
   sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
   sConfigOC.OCNPolarity = TIM_OCNPOLARITY_HIGH;
   sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
@@ -248,11 +339,19 @@ static void MX_GPIO_Init(void)
   /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
-  __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_10|GPIO_PIN_11, GPIO_PIN_RESET);
+
+  /*Configure GPIO pins : PA0 PA1 PA2 PA3
+                           PA4 */
+  GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3
+                          |GPIO_PIN_4;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /*Configure GPIO pins : PB0 PB1 PB10 PB11 */
   GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_10|GPIO_PIN_11;
