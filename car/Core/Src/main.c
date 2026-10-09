@@ -92,28 +92,76 @@ int main(void)
   /* USER CODE BEGIN 2 */
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
-  int s1,s2,s3,s4,s5;
   int start = 0;
-  void LeftMotor_Forward(void)
+  int sensor[5] = {0};
+  float error = 0;
+  int Kp = 100;
+  int steer = 0;
+  int MOTOR_BIAS = 20;/*电机差速*/
+  int left,right=0;
+  int BASE_SPEED = 500;
+  int low_speed = 200;
+  int TIMEOUT = 2000;
+  void Stop()
+  {
+	  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,0);
+	  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,0);
+  }
+  void LeftMotor_Forward()
   {
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_SET);
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
   }
-  void RightMotor_Forward(void)
+  void RightMotor_Forward()
   {
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_SET);
   }
-  void LeftMotor_Back(void)
+  void LeftMotor_Back()
   {
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_RESET);
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_SET);
   }
-  void RightMotor_Back(void)
+  void RightMotor_Back()
   {
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
   }
+  /*读取传感器数据*/
+  void Read_Sensor(sensor)
+  {
+	  for (int i = 0; i < 5 ; i++)
+	  {
+		  sensor[i] = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_i);
+	  }
+  }
+  /*计算偏差*/
+  float Calculate_Error()
+  {
+	  float weight[5] = {-2.0,-1.0,0,1.0,2.0};
+	  int num = 0;
+	  int error = 0;
+	  int sum = 0;
+	  for (int i = 0;i < 5;i++)
+	  {
+		  if (sensor[i] == 0)
+		  {
+			  sum = sum + weight[i];
+			  num++;
+
+		  }
+
+	  }
+	  if (num == 0)
+	  {
+		  return 3;
+	  }
+	  error = sum/num;
+	  return error;
+  }
+  LeftMotor_Back();
+  RightMotor_Forward();
+
 
   /* USER CODE END 2 */
 
@@ -121,83 +169,82 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  s1 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_0);
-	  s2 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_1);
-	  s3 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_2);
-	  s4 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_3);
-	  s5 = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_4);
+	  typedef enum
+	  {
+		  LOST_LINE,
+		  LINE_FOLLOW,
+		  TURN
+	  }State;
 
+	  HAL_Delay(1000);
+	  Read_Sensor(sensor);
 
-		  if (s1 == 1 && s2 == 1 && s3 == 0 && s4 == 1 && s5 == 1)
-	      {
-	          LeftMotor_Forward();
-	          RightMotor_Forward();
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 500);
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 540);
-	          start = 1;
-	      }
-		  else if (s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && start == 1)
-		  {
-			  LeftMotor_Forward();
-			  RightMotor_Forward();
-			  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
-			  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
-		  }
+	  error = Calculate_Error();
 
-	      // 黑线偏左 → 左轮慢，右轮快
-	      else if (s2 == 0 && s1 != 0 )
-	      {
-	          LeftMotor_Forward();
-	          RightMotor_Forward();
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 400);
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 640);
-	      }
-	      else if (s1 == 0 && s2 == 0 )
-	      {
-	    	  LeftMotor_Forward();
-	    	  RightMotor_Forward();
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 300);
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 740);
-	      }
-	      else if (s1 == 0 && s2 != 0 )
-	      {
-	    	  LeftMotor_Forward();
-	    	  RightMotor_Forward();
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 300);
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 800);
-	      }
-	      // 黑线偏右 → 左轮快，右轮慢
-	      else if (s4 == 0 && s5 !=0)
-	      {
-	          LeftMotor_Forward();
-	          RightMotor_Forward();
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 600);
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 440);
-	      }
-	      else if (s5 == 0 && s4 == 0)
-	      {
-	    	  LeftMotor_Forward();
-	    	  RightMotor_Forward();
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 700);
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 340);
-	      }
-	      else if (s5 == 0 && s4 != 0 )
-	      {
-	    	  LeftMotor_Forward();
-	    	  RightMotor_Forward();
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 800);
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 340);
-	      	      }
-	      else
-	      {
-	    	  LeftMotor_Forward();
-	    	  RightMotor_Forward();
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 400);
-	    	  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 440);
-	      }
-
-	      HAL_Delay(10);
+	  if (error == 3)
+	  {
+		  State = LOST_LINE;
 	  }
+	  else if (error >=2)
+	  {
+		  State = TURN;
+	  }
+	  else
+	  {
+		  State = LINE_FOLLOW;
+	  }
+
+	  switch (State)
+	  {
+	  case LINE_FOLLOW:
+		  steer = Kp*error;
+
+		  left = BASE_SPEED-MOTOR_BIAS+steer;
+		  right = BASE_SPEED+OTOR_BIAS-steer;
+
+		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,left);
+		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,reght);
+		  break;
+	  case LOST_LINE:     /*丢线处理*/
+		  if (is_lost = 0)
+		  {
+			  is_lost = 1;
+			  lost_start_time = HAL_GetTick();
+		  }
+		  if (HAL_GetTick()-lost_start_time > TIMEOUT)    /*脱线*/
+		  {
+			 Stop();
+		  }
+		  else     /*断路低速行驶*/
+		  {
+			  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,low_speed);
+			  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,low_speed);
+		  }
+		  break;
+	  case TURN:    /*折线处理*/
+		  BASE_SPEED = low_speed;
+
+		  steer = Kp*error;
+
+		  left = BASE_SPEED-MOTOR_BIAS+steer;
+		  right = BASE_SPEED+OTOR_BIAS-steer;
+
+		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,left);
+		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,reght);
+		  break;
+
+
+
+	  }
+
+
+
+
+
+
+
+
+
 
 
 
