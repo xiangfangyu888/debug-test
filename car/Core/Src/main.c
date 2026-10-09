@@ -26,7 +26,13 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+/* 循迹状态机 */
+typedef enum
+{
+    LOST_LINE,      /* 五路全白：丢线 */
+    LINE_FOLLOW,    /* 正常沿线行驶 */
+    TURN            /* 偏差过大：折线 / 急弯 */
+} State;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -92,16 +98,19 @@ int main(void)
   /* USER CODE BEGIN 2 */
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
-  int start = 0;
+  int gpio_pin[5] = {GPIO_PIN_0, GPIO_PIN_1, GPIO_PIN_2, GPIO_PIN_3, GPIO_PIN_4};
   int sensor[5] = {0};
   float error = 0;
   int Kp = 100;
   int steer = 0;
-  int MOTOR_BIAS = 20;/*电机差速*/
-  int left,right=0;
+  int MOTOR_BIAS = 20;
+  int left = 0, right = 0;
   int BASE_SPEED = 500;
   int low_speed = 200;
   int TIMEOUT = 2000;
+  State state = LINE_FOLLOW;
+  int is_lost = 0;
+  int lost_start_time = 0;
   void Stop()
   {
 	  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,0);
@@ -128,39 +137,36 @@ int main(void)
       HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
   }
   /*读取传感器数据*/
-  void Read_Sensor(sensor)
+  void Read_Sensor(int sensor[5])
   {
 	  for (int i = 0; i < 5 ; i++)
 	  {
-		  sensor[i] = HAL_GPIO_ReadPin(GPIOA,GPIO_PIN_i);
+		  sensor[i] = HAL_GPIO_ReadPin(GPIOA,gpio_pin[i]);
 	  }
   }
   /*计算偏差*/
   float Calculate_Error()
   {
-	  float weight[5] = {-2.0,-1.0,0,1.0,2.0};
-	  int num = 0;
-	  int error = 0;
+	  int weight[5] = {-2,-1,0,1,2};
 	  int sum = 0;
+	  int num = 0;
 	  for (int i = 0;i < 5;i++)
 	  {
 		  if (sensor[i] == 0)
 		  {
-			  sum = sum + weight[i];
+			  sum += weight[i];
 			  num++;
-
 		  }
-
 	  }
 	  if (num == 0)
 	  {
 		  return 3;
 	  }
-	  error = sum/num;
+	  error = sum/num*100;
 	  return error;
   }
-  LeftMotor_Back();
-  RightMotor_Forward();
+
+
 
 
   /* USER CODE END 2 */
@@ -169,44 +175,44 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  typedef enum
-	  {
-		  LOST_LINE,
-		  LINE_FOLLOW,
-		  TURN
-	  }State;
-
-	  HAL_Delay(1000);
 	  Read_Sensor(sensor);
 
-	  error = Calculate_Error();
+	  error = Calculate_Error()/100;
 
-	  if (error == 3)
+	  if (error >= 3)
 	  {
-		  State = LOST_LINE;
+		  state = LOST_LINE;
 	  }
-	  else if (error >=2)
+	  else if (error >= 2 || error <= -2)
 	  {
-		  State = TURN;
+		  state = TURN;
 	  }
 	  else
 	  {
-		  State = LINE_FOLLOW;
+		  state = LINE_FOLLOW;
 	  }
 
-	  switch (State)
+	  switch (state)
 	  {
 	  case LINE_FOLLOW:
-		  steer = Kp*error;
+		  is_lost = 0;
 
-		  left = BASE_SPEED-MOTOR_BIAS+steer;
-		  right = BASE_SPEED+OTOR_BIAS-steer;
+		  LeftMotor_Forward();
+		  RightMotor_Forward();
+
+		  steer = (int)(Kp * error);
+
+		  left = BASE_SPEED - MOTOR_BIAS + steer;
+		  right = BASE_SPEED + MOTOR_BIAS - steer;
 
 		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,left);
-		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,reght);
+		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,right);
 		  break;
-	  case LOST_LINE:     /*丢线处理*/
-		  if (is_lost = 0)
+	  case LOST_LINE:                    /*丢线处理*/
+		  LeftMotor_Forward();
+		  RightMotor_Forward();
+
+		  if (is_lost == 0)
 		  {
 			  is_lost = 1;
 			  lost_start_time = HAL_GetTick();
@@ -222,15 +228,20 @@ int main(void)
 		  }
 		  break;
 	  case TURN:    /*折线处理*/
-		  BASE_SPEED = low_speed;
+		  is_lost = 0;
+		  LeftMotor_Forward();
+		  RightMotor_Forward();
 
-		  steer = Kp*error;
+		  steer = Kp * error;
 
-		  left = BASE_SPEED-MOTOR_BIAS+steer;
-		  right = BASE_SPEED+OTOR_BIAS-steer;
+		  left = low_speed - MOTOR_BIAS + steer;
+		  right = low_speed + MOTOR_BIAS - steer;
+
+		  if (left < 0)  left = 0;          /*限速*/
+		  if (right < 0) right = 0;
 
 		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,left);
-		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,reght);
+		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,right);
 		  break;
 
 
@@ -252,12 +263,13 @@ int main(void)
 
 
 
+	  HAL_Delay(10);                     /* 控制周期 10ms(100Hz) */
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
-
+}
 /**
   * @brief System Clock Configuration
   * @retval None
