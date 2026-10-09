@@ -160,9 +160,9 @@ int main(void)
 	  }
 	  if (num == 0)
 	  {
-		  return 3;
+		  return 300;                 /* 丢线哨兵值，×100 后与下面的缩放一致(除以 100 正好是 3) */
 	  }
-	  error = sum/num*100;
+	  error = sum*100/num;            /* 先乘 100 再除，避免整数除法丢掉 0.5 这样的小数 */
 	  return error;
   }
 
