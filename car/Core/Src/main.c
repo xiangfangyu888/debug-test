@@ -31,7 +31,9 @@ typedef enum
 {
     LOST_LINE,      /* 五路全白：丢线 */
     LINE_FOLLOW,    /* 正常沿线行驶 */
-    TURN            /* 偏差过大：折线 / 急弯 */
+    TURN,
+    FINISH
+	/* 偏差过大：折线 / 急弯 */
 } State;
 /* USER CODE END PTD */
 
@@ -105,12 +107,13 @@ int main(void)
   int steer = 0;
   int MOTOR_BIAS = 20;
   int left = 0, right = 0;
-  int BASE_SPEED = 500;
+  int BASE_SPEED = 600;
   int low_speed = 200;
   int TIMEOUT = 2000;
   State state = LINE_FOLLOW;
   int is_lost = 0;
   int lost_start_time = 0;
+  int started = 0;
   void Stop()
   {
 	  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,0);
@@ -160,11 +163,12 @@ int main(void)
 	  }
 	  if (num == 0)
 	  {
-		  return 300;                 /* 丢线哨兵值，×100 后与下面的缩放一致(除以 100 正好是 3) */
+		  return 300;
 	  }
-	  error = sum*100/num;            /* 先乘 100 再除，避免整数除法丢掉 0.5 这样的小数 */
+	  error = sum*100/num;
 	  return error;
   }
+  HAL_Delay(1000);
 
 
 
@@ -179,7 +183,11 @@ int main(void)
 
 	  error = Calculate_Error()/100;
 
-	  if (error >= 3)
+      if (sensor[0] == 0 && sensor[1] == 0 && sensor[2] == 0 && sensor[3] == 0 && sensor[4] == 0 && started == 1)
+      {
+    	  state = FINISH;
+      }
+      else if (error >= 3)
 	  {
 		  state = LOST_LINE;
 	  }
@@ -189,6 +197,7 @@ int main(void)
 	  }
 	  else
 	  {
+		  started = 1;
 		  state = LINE_FOLLOW;
 	  }
 
@@ -237,12 +246,21 @@ int main(void)
 		  left = low_speed - MOTOR_BIAS + steer;
 		  right = low_speed + MOTOR_BIAS - steer;
 
-		  if (left < 0)  left = 0;          /*限速*/
-		  if (right < 0) right = 0;
+		  if (left < 0)
+		  {
+			  left = 0;
+		  }                             /*限速*/
+		  if (right < 0)
+		  {
+			  right = 0;
+		  }
 
 		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_1,left);
 		  __HAL_TIM_SET_COMPARE(&htim1,TIM_CHANNEL_2,right);
 		  break;
+	  case FINISH:
+		  stop();
+
 
 
 
