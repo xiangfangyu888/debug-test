@@ -17,50 +17,41 @@ STM32F103C8T6 五路循迹小车，使用 STM32CubeMX / STM32CubeIDE 生成的 H
 
 ## 程序行为
 
-上电初始化完成后启动两路 PWM，进入主循环：读取 5 路传感器电平，按固定档位表设置左右轮方向与速度。
+上电启动两路 PWM 后进入 100Hz 主循环：读 5 路传感器 → 加权求偏差 → P/D 循迹，
+并按状态机处理直线/直角弯/丢线/终点；六边形元素交给 [hexagon.h](Core/Inc/hexagon.h) 判断。
 
-| 传感器状态（左→右） | 含义 | 左轮 / 右轮（TIM1 比较值） |
-| --- | --- | --- |
-| `1 1 0 1 1` | 中间压线，直行 | 500 / 540（并置 `start = 1`） |
-| `1 0 1 1 1` | 黑线偏左（仅 1 号压线） | 400 / 640 |
-| `0 0 1 1 1` | 左两路压线 | 300 / 740 |
-| `0 1 1 1 1` | 仅最左压线 | 300 / 800 |
-| `1 1 1 0 1` | 黑线偏右 | 600 / 440 |
-| `1 1 1 0 0` | 偏右更多 | 700 / 340 |
-| `1 1 1 1 0` | 最右压线 | 800 / 340 |
-| `0 0 0 0 0` | 全黑且已起跑 | 0 / 0 停车 |
-| 其它 | 兜底 | 400 / 440 |
+- 偏差：压线探头权重 -2…+2；全黑/同侧三黑单独处理；短时全白沿用上次偏差；
+- 循迹：`steer = Kp*error + Kd*derivative`，差速输出并做电机死区补偿；
+- 直角弯：两相邻压线 + 冷却 250ms + 稳定线计数 + 远探头门，定时差速转弯；
+- 十字：宽黑直行通过（误差本身接近 0，不另加直行锁）；
+- 终点：第 2 个六边形入口后武装，连续全白 150ms 停车（另有 3s 脱线保护）。
 
-`1` = 白底（高电平），`0` = 压黑线（低电平）。速度值越大越快，比较值 999 对应 100% 占空比。
+## 六边形元素判断（新增功能文件 `Core/Inc/hexagon.h`）
 
-## 循迹算法升级模块（`Core/Inc/tracking.h`）
+main.c 在原有循迹/状态机结构上做了小步修改；其中六边形判断替换成了纯逻辑模块
+[hexagon.h](Core/Inc/hexagon.h)（原来是单帧 `0 1 1 1 0` 判据）：
 
-`tracking.h` 里实现了**加权求位置偏差 + 比例(P)控制**算法，用来替代上面那张固定档位表
-（连续调节、不会在档位之间跳变），目前**尚未接入 `main.c`**，属于独立模块。
+- 模块内部：每通道 5 帧取 3 去抖，状态机 `IDLE → PRE（保持直行）→ ENTER（右转入环）→ LOOP → REARM`；
+- 判据用“右侧外→内收拢脉冲”识别入口、“左侧外→内”识别出口；弯道/十字不会误触发；
+- main.c 里对应只加了十几行：`#include "hexagon.h"`、`HexState_t hex_state; Hex_Init(&hex_state);`、
+  循环里读 5 路原始电平调用 `Hex_Update()`，收到 `HEX_EVT_ENTER` 时置 `turning=1; turn_dir=+1;`
+  （东行、六边形在右侧），收到 `HEX_EVT_EXIT` 时清一下误差；
+- 直角弯防自激（已实施）：main.c 新增 `TURN_COOL=250`、`corner_cool_until`、`corner_ok_cnt`；
+  转弯结束后冷却 250ms，且中心线稳定 ≥2 帧才允许再次触发，避免同一角点反复触发；
+- 终点判断（已实施）：原 `black_episodes>=5` 在本图永远不成立；改为第 2 个六边形入口后武装，
+  连续全白 150ms 停车（另加 3 个宽黑区备份武装、3s 超长全白脱线保护）；
+- Kd 限幅（已实施）：`D_CLAMP=0.05`，`Kd*derivative` 最多 ±90，消除 Kd=1800 的满舵尖峰；
+- 直角弯远探头门（已实施）：进路口前 s0/s4 至少 5 帧没压线才允许拐（`CORNER_FAR_OK=5`），十字不再假拐；
+- 六边形入口/顶点（已实施）：入环那一转最短 160ms、420/140，LOOP 内顶点强制右转；
+- 其余循迹、TURN、丢线逻辑保持原样。
 
-算法：
-
-1. 5 个探头权重从左到右为 `-2 -1 0 +1 +2`，只有压线的探头参与计算；
-2. 位置偏差 `pos = Σ(wᵢ × 压线ᵢ) / Σ(压线ᵢ) × 100`，范围 −200（线在最左）~ +200（线在最右），0 为正中间；
-3. 比例控制 `steer = Kp × pos / 100`；
-4. 差速输出 `左轮 = 520 − 20 + steer`、`右轮 = 520 + 20 − steer`（`pos > 0` 表示线偏右，车向右修正）；
-5. 丢线时短时间沿用上次偏差保持转向，超过 300 ms 停车。
-
-可调参数都在 `tracking.h` 顶部：`TRACK_KP`、`TRACK_BASE_SPEED`、`TRACK_MOTOR_BIAS`、
-`TRACK_STEER_LIMIT`、`TRACK_LINE_LOST_LIMIT`、`TRACK_LOOP_MS`。
-
-接入方法：
-
-1. 在 `main.c` 的 `/* USER CODE BEGIN Includes */` 中加入 `#include "tracking.h"`；
-2. 在循环前定义 `TrackState_t track_state = {0};`、`uint8_t sensor_raw[5];`、`int16_t left_pwm, right_pwm;`；
-3. 循环里依次 `for` 采样 PA0~PA4 → `Track_Update(&track_state, sensor_raw, &left_pwm, &right_pwm);` → 按正负设置 PB0/PB1、PB10/PB11 方向并把绝对值写入 `__HAL_TIM_SET_COMPARE`。
-
-该模块是纯 C 实现、不依赖 HAL，可在 PC 上用 gcc 直接编译做回归测试。
+可调参数在 `hexagon.h` 顶部（`HEX_*`）；PC 端回归测试见
+[../car_track_verify/host_hex_test.c](../car_track_verify/host_hex_test.c)（34 项全过，含 6% 抖动）。
 
 ## 目录结构
 
 ```
-Core/            用户代码（main.c、tracking.h、中断、时钟、启动文件）
+Core/            用户代码（main.c、hexagon.h、中断、时钟、启动文件）
 Drivers/         STM32F1xx HAL 驱动与 CMSIS
 Debug/           编译产物（已加入 .gitignore，不纳入版本控制）
 car.ioc          STM32CubeMX 工程配置
