@@ -81,183 +81,21 @@ def progress_of(x, y):
     return best_p, best_d
 
 
-def read_sensor(x, y, h):
+def read_sensor(x, y, h, half=None):
+    if half is None:
+        half = LW_HALF
     ch, sh = math.cos(h), math.sin(h)
     lx, ly = sh, -ch
     raw = []
     for k in range(5):
         off = (2 - k) * SP
         d = track_dist(x + lx * off, y + ly * off)
-        raw.append(0 if d <= LW_HALF else 1)
+        raw.append(0 if d <= half else 1)
     return raw
 
 
-class HexState:
-    IDLE, PRE, ENTER, LOOP, REARM = 0, 1, 2, 3, 4
-    EVT_NONE, EVT_ENTER, EVT_EXIT = 0, 1, 2
-
-    def __init__(self):
-        self.phase = self.IDLE
-        self.hist = [[1] * 5 for _ in range(5)]
-        self.idx = 0
-        self.n = 0
-        self.t_phase = 0
-        self.base_cnt = 0
-        self.r_out = self.r_in = 0
-        self.l_out = self.l_in = 0
-        self.single_cnt = 0
-        self.clean_cnt = 0
-        self.bad_cnt = 0
-        self.last_mask = 0
-
-    @staticmethod
-    def has_center(m):
-        return 1 if (m & 0x04) else 0
-
-    @staticmethod
-    def is_r_outer(m):
-        return 1 if ((m & 0x14) == 0x14 and (m & 0x08) == 0) else 0
-
-    @staticmethod
-    def is_r_inner(m):
-        return 1 if ((m & 0x0C) == 0x0C and (m & 0x10) == 0) else 0
-
-    @staticmethod
-    def is_l_outer(m):
-        return 1 if ((m & 0x05) == 0x05 and (m & 0x02) == 0) else 0
-
-    @staticmethod
-    def is_l_inner(m):
-        return 1 if ((m & 0x06) == 0x06 and (m & 0x01) == 0) else 0
-
-    @staticmethod
-    def is_wide(m):
-        return 1 if bin(m).count("1") >= 4 else 0
-
-    def filter(self, raw):
-        for i in range(5):
-            self.hist[i][self.idx] = raw[i]
-        self.idx = (self.idx + 1) % 5
-        if self.n < 5:
-            self.n += 1
-        m = 0
-        for i in range(5):
-            if self.n < 5:
-                if self.hist[i][0] == 0:
-                    m |= 1 << i
-            else:
-                if sum(1 for k in range(5) if self.hist[i][k] == 0) >= 3:
-                    m |= 1 << i
-        return m
-
-    def busy(self):
-        return self.phase in (self.PRE, self.ENTER, self.LOOP)
-
-    def hold(self):
-        return self.phase == self.PRE
-
-    def block_junction(self):
-        return self.phase in (self.PRE, self.ENTER)
-
-    def update(self, raw, now):
-        m = self.filter(raw)
-        self.last_mask = m
-        ev = self.EVT_NONE
-        if self.phase == self.IDLE:
-            if self.is_wide(m) or m == 0:
-                self.base_cnt = 0
-            elif self.is_r_outer(m):
-                if self.base_cnt >= 4:
-                    self.phase = self.PRE
-                    self.t_phase = now
-                    self.r_out, self.r_in = 1, 0
-                    self.single_cnt = 0
-                    self.bad_cnt = 0
-                    self.base_cnt = 0
-                else:
-                    self.base_cnt = 0
-            elif m & 0x08:
-                self.base_cnt = 0
-            elif self.has_center(m):
-                self.base_cnt = min(self.base_cnt + 1, 0xFFFF)
-            else:
-                self.base_cnt = 0
-        elif self.phase == self.PRE:
-            if self.is_r_outer(m):
-                self.bad_cnt = 0
-            elif self.is_r_inner(m):
-                self.r_in = 1
-                self.single_cnt = 0
-                self.bad_cnt = 0
-            elif m == 0:
-                pass
-            elif self.has_center(m):
-                self.single_cnt += 1
-                self.bad_cnt = 0
-                if self.r_in and self.single_cnt >= 1:
-                    ev = self.EVT_ENTER
-                    self.phase = self.ENTER
-                    self.t_phase = now
-                    self.single_cnt = 0
-                    self.r_out = self.r_in = 0
-                elif (not self.r_in) and self.single_cnt > 3:
-                    self.phase = self.IDLE
-                    self.r_out = 0
-                    self.base_cnt = 0
-            else:
-                self.bad_cnt += 1
-                if self.bad_cnt >= 2:
-                    self.phase = self.IDLE
-                    self.r_out = self.r_in = 0
-                    self.bad_cnt = 0
-                    self.base_cnt = 0
-            if self.phase == self.PRE and (now - self.t_phase) > 300:
-                self.phase = self.IDLE
-                self.r_out = self.r_in = 0
-                self.bad_cnt = 0
-                self.base_cnt = 0
-        elif self.phase == self.ENTER:
-            if m == 0x04:
-                self.single_cnt += 1
-            elif m != 0:
-                self.single_cnt = 0
-            if self.single_cnt >= 2 or (now - self.t_phase) > 500:
-                self.phase = self.LOOP
-                self.t_phase = now
-                self.l_out = self.l_in = 0
-        elif self.phase == self.LOOP:
-            if self.is_l_outer(m):
-                self.l_out = 1
-            elif self.is_l_inner(m):
-                if self.l_out:
-                    self.l_in = 1
-            elif m == 0x04:
-                if self.l_out and self.l_in and (now - self.t_phase) >= 600:
-                    ev = self.EVT_EXIT
-                    self.phase = self.REARM
-                    self.t_phase = now
-                    self.clean_cnt = 0
-                    self.l_out = self.l_in = 0
-            elif m != 0:
-                self.l_out = self.l_in = 0
-            if self.phase == self.LOOP and (now - self.t_phase) > 15000:
-                self.phase = self.REARM
-                self.t_phase = now
-                self.clean_cnt = 0
-                self.l_out = self.l_in = 0
-        elif self.phase == self.REARM:
-            if m == 0x04:
-                self.clean_cnt += 1
-            elif m != 0:
-                self.clean_cnt = 0
-            if self.clean_cnt >= 10 and (now - self.t_phase) >= 300:
-                self.phase = self.IDLE
-                self.base_cnt = 0
-        return ev
-
-
 class Controller:
-    def __init__(self, kp=25, kd=1800, d_clamp=0.0, base_speed=300, low_speed=150,
+    def __init__(self, kp=120, kd=200, d_clamp=2.0, base_speed=300, low_speed=150,
                  turn_boost=150, turn_boost_k=240, no_turn_state=False):
         self.error = 0.0
         self.last_error = 0.0
@@ -268,8 +106,8 @@ class Controller:
         self.corner_ok = 0
         self.finish_white = 0
         self.finish_armed = 0
-        self.hex_entries = 0
         self.sym_arm = 0
+        self.backup_arm = 1
         self.stable_ignore_white = 0
         self.stable_not_junction = 0
         self.corner_need_frames = 0
@@ -277,10 +115,6 @@ class Controller:
         self.junc_ok = 0
         self.stable_bad_tol = 0
         self.stable_bad = 0
-        self.hex_entry_min = 0
-        self.hex_entry_fast = 0
-        self.hex_entry_slow = 0
-        self.hex_loop_force_right = 0
         self.corner_confirm = 0
         self.pending_dir = 0
         self.pending_t = 0
@@ -289,7 +123,7 @@ class Controller:
         self.no_far_gate = 1
         self.d_clamp = d_clamp
         self.no_turn_state = no_turn_state
-        self.D_FILTER = 0.5
+        self.D_FILTER = 0.0
         self.MOTOR_BIAS = 20
         self.DEAD_PWM = 200
         self.TURN_BOOST = turn_boost
@@ -314,10 +148,6 @@ class Controller:
         self.turn_start_time = 0
         self.turn_max = self.TURN_TIME
         self.turn_timed = 0
-        self.hex = HexState()
-        self.hex_evt = HexState.EVT_NONE
-        self.hex_busy = 0
-        self.hex_hold = 0
         self.pwm_l = self.pwm_r = 0
         self.steer = 0
         self.finish = 0
@@ -335,7 +165,7 @@ class Controller:
                 wmin = min(wmin, w[i])
                 wmax = max(wmax, w[i])
         if num == 0:
-            return int(self.last_error * 100) if self.white_cnt < self.WHITE_HOLD else 300
+            return 0 if self.white_cnt < self.WHITE_HOLD else 300
         if num == 5:
             return 0
         if num >= 3 and (wmin >= 0 or wmax <= 0):
@@ -358,29 +188,9 @@ class Controller:
         self.pwm_l, self.pwm_r = l, r
 
     def step(self, s, now):
-        self.hex_evt = HexState.EVT_NONE
         all_white = 1 if all(v == 1 for v in s) else 0
         black_num = sum(1 for v in s if v == 0)
         wide_black = 1 if black_num >= 4 else 0
-        if self.started:
-            self.hex_evt = self.hex.update(s, now)
-        self.hex_busy = 1 if self.hex.busy() else 0
-        self.hex_hold = 1 if self.hex.hold() else 0
-        if self.hex_evt == HexState.EVT_ENTER:
-            self.turning = 1
-            self.turn_dir = +1
-            self.turn_start_time = now
-            self.turn_min_cur = self.hex_entry_min if self.hex_entry_min > 0 else self.TURN_MIN
-            self.turn_fast_cur = self.hex_entry_fast if self.hex_entry_fast > 0 else self.TURN_FAST
-            self.turn_slow_cur = self.hex_entry_slow if self.hex_entry_slow > 0 else self.TURN_SLOW
-            self.hex_entries += 1
-            if self.hex_entries >= 2:
-                self.finish_armed = 1
-            self.events.append((now, "HEX_ENTER"))
-        elif self.hex_evt == HexState.EVT_EXIT:
-            self.last_error = 0.0
-            self.derivative = 0.0
-            self.events.append((now, "HEX_EXIT"))
         if all_white:
             self.white_cnt = min(self.white_cnt + 1, 1000)
         else:
@@ -426,8 +236,6 @@ class Controller:
                     self.turn_min_cur = self.TURN_MIN
                     self.turn_fast_cur = self.TURN_FAST
                     self.turn_slow_cur = self.TURN_SLOW
-                    if self.hex_loop_force_right and self.hex.phase == HexState.LOOP:
-                        self.turn_dir = +1
                     self.pending_dir = 0
                     self.corner_ok = 0
                     self.events.append((now, "CORNER %+d confirm" % self.turn_dir))
@@ -449,8 +257,6 @@ class Controller:
                     self.turn_dir = -1
                 elif rt and not lt:
                     self.turn_dir = +1
-                if self.hex_loop_force_right and self.hex.phase == HexState.LOOP:
-                    self.turn_dir = +1
                 self.corner_ok = 0
                 self.events.append((now, "CORNER %+d" % self.turn_dir))
         # 中心线稳定计数（先判后更新）
@@ -470,7 +276,7 @@ class Controller:
                 self.corner_ok = 0
         if wide_black and not self.in_black:
             self.in_black = 1
-            if (not self.sym_arm) or (s[0] == 0 and s[4] == 0):
+            if self.backup_arm and ((not self.sym_arm) or (s[0] == 0 and s[4] == 0)):
                 self.black_episodes += 1
                 if self.black_episodes >= 3:
                     self.finish_armed = 1      # 备份武装（sym_arm=1 时只认对称宽黑）
@@ -497,12 +303,13 @@ class Controller:
             self.state = 1
         if self.error < 3.0:
             self.last_error = self.error
-            if self.error <= -1.5:
-                self.last_dir = -1
-            elif self.error >= 1.5:
-                self.last_dir = +1
-            else:
-                self.last_dir = 0
+            if not all_white:
+                if self.error <= -1.5:
+                    self.last_dir = -1
+                elif self.error >= 1.5:
+                    self.last_dir = +1
+                else:
+                    self.last_dir = 0
         if self.state == 1:
             d_term = int(self.Kd * self.derivative)
             if abs(d_term) > 300:
@@ -603,24 +410,30 @@ def run(kv, wheelbase, maxtime, kp, kd, d_clamp, gain_l=1.0, gain_r=0.875, noise
         turn_fast=None, turn_slow=None, finish_white=0, force_armed=0, sym_arm=0, stable_ignore_white=0,
         stable_not_junction=0, corner_need_frames=0, stable_bad_tol=0,
         hex_entry_min=0, hex_entry_fast=0, hex_entry_slow=0, hex_loop_force_right=0, corner_confirm=0,
-        no_far_gate=1):
+        no_far_gate=1, lw_half=9.0, block_hex_junction=0, hold_hex_straight=0,
+        hex_entry_max=0, hex_vertex_min=0, hex_vertex_max=0, hex_vertex_fast=0,
+        hex_vertex_slow=0, hex_pre_timeout=300, hex_enter_timeout=500,
+        hex_loop_min=600, hex_loop_timeout=15000, hex_rearm_ms=300, hex_base_frames=4,
+        turn_time=600, sensor_ahead=0.0, backup_arm=1):
     ctrl = Controller(kp, kd, d_clamp, base_speed, low_speed, turn_boost, turn_boost_k, no_turn_state,
                       )
     ctrl.corner_cool_ms = corner_cool_ms
     ctrl.corner_stable = corner_stable
     if turn_fast is not None: ctrl.TURN_FAST = turn_fast
     if turn_slow is not None: ctrl.TURN_SLOW = turn_slow
+    ctrl.turn_fast_cur = ctrl.TURN_FAST
+    ctrl.turn_slow_cur = ctrl.TURN_SLOW
+    ctrl.turn_min_cur = ctrl.TURN_MIN
+    ctrl.TURN_TIME = turn_time
+    ctrl.turn_max = turn_time
     ctrl.finish_white = finish_white
     if force_armed: ctrl.finish_armed = 1
     ctrl.sym_arm = sym_arm
+    ctrl.backup_arm = backup_arm
     ctrl.stable_ignore_white = stable_ignore_white
     ctrl.stable_not_junction = stable_not_junction
     ctrl.corner_need_frames = corner_need_frames
     ctrl.stable_bad_tol = stable_bad_tol
-    ctrl.hex_entry_min = hex_entry_min
-    ctrl.hex_entry_fast = hex_entry_fast
-    ctrl.hex_entry_slow = hex_entry_slow
-    ctrl.hex_loop_force_right = hex_loop_force_right
     ctrl.corner_confirm = corner_confirm
     ctrl.no_far_gate = no_far_gate
     car = Car(start[0], start[1], start[2], kv, wheelbase, ctrl.DEAD_PWM, gain_l, gain_r)
@@ -637,7 +450,9 @@ def run(kv, wheelbase, maxtime, kp, kd, d_clamp, gain_l=1.0, gain_r=0.875, noise
     max_prog = 0.0
     deriv_hist = []
     for _ in range(steps):
-        s = read_sensor(car.x, car.y, car.h)
+        sx = car.x + sensor_ahead * math.cos(car.h)
+        sy = car.y + sensor_ahead * math.sin(car.h)
+        s = read_sensor(sx, sy, car.h, lw_half)
         if noise > 0.0:
             seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
             if (seed >> 16) % 100 < noise * 100:
@@ -656,7 +471,7 @@ def run(kv, wheelbase, maxtime, kp, kd, d_clamp, gain_l=1.0, gain_r=0.875, noise
         if td > 60:
             off_frames += 1
         rec["t"].append(t); rec["x"].append(car.x); rec["y"].append(car.y); rec["h"].append(car.h)
-        rec["state"].append(ctrl.state); rec["hex"].append(ctrl.hex.phase)
+        rec["state"].append(ctrl.state); rec["hex"].append(0)
         rec["err"].append(ctrl.error); rec["d"].append(ctrl.derivative)
         rec["pwm_l"].append(pl); rec["pwm_r"].append(pr); rec["mask"].append(mask)
         rec["td"].append(td); rec["prog"].append(prog)
@@ -721,19 +536,12 @@ def report(tag, outdir, ctrl, car, rec, events, max_td, max_prog, t, lost, off, 
     lines.append("最终位置 (%.0f, %.0f) 朝向 %.0f°  最大离线距离 %.1f mm  离线帧(td>60mm) %d  丢线帧 %d" %
                  (car.x, car.y, math.degrees(car.h), max_td, off, lost))
     lines.append("主线进度 %.0f / %.0f mm (%.1f%%)" % (max_prog, ROUTE_LEN, 100.0 * max_prog / ROUTE_LEN))
-    hex_ent = [e for e in events if e[1].startswith("HEX_ENTER")]
-    hex_exit = [e for e in events if e[1].startswith("HEX_EXIT")]
     fin_prog = rec["prog"][-1] if rec["prog"] else 0.0
     fin_pos = (rec["x"][-1], rec["y"][-1]) if rec["x"] else (0, 0)
     real_fin = ctrl.finish and fin_prog > 0.9 * ROUTE_LEN and math.hypot(fin_pos[0] - 2180, fin_pos[1] - 610) < 120
     lines.append("FINISH 位置(%.0f,%.0f) 进度%.1f%% -> %s" %
                  (fin_pos[0], fin_pos[1], 100.0 * fin_prog / ROUTE_LEN,
                   "真终点" if real_fin else ("假终点(中途宽黑计数到5)" if ctrl.finish else "未停车")))
-    lines.append("HEX_ENTER %d 次, HEX_EXIT %d 次" % (len(hex_ent), len(hex_exit)))
-    for e in hex_ent:
-        dA = math.hypot(e[2] - 1598.0, e[3] - 610.0)
-        dB = math.hypot(e[2] - 1332.0, e[3] - 2590.0)
-        lines.append("   ENTER @%.2fs pos(%.0f,%.0f) 距A切点%.0fmm 距B切点%.0fmm" % (e[0], e[2], e[3], dA, dB))
     lines.append("大差速帧 (|Kd*d|>300): %d / %d (%.0f%%)" % (sum(1 for v in dhist if v > 300), len(dhist),
                                                          100.0 * sum(1 for v in dhist if v > 300) / max(1, len(dhist))))
     lines.append("事件（前 60 条，已过滤 TURN_END）：")
