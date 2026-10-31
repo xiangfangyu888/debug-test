@@ -30,10 +30,9 @@ typedef enum
 {
     LOST_LINE,      /*丢线*/
     LINE_FOLLOW,    /*正常沿线行驶*/
-    TURN,           /*折线/缓弯*/
-    Right_Turn,     /*直角弯*/
 	FINISH,       /*终点停车*/
-	Hexagon_Turn    /*六边形交叉处转弯*/
+	Hexagon_Turn,   /*六边形交叉处转弯*/
+	Corner_Turn     /*单个直角弯*/
 } State;
 /* USER CODE END PTD */
 
@@ -103,38 +102,72 @@ int main(void)
 
   int gpio_pin[5] = {GPIO_PIN_0, GPIO_PIN_1, GPIO_PIN_2, GPIO_PIN_3, GPIO_PIN_4};
   int sensor[5] = {0};
-  float error = 0, last_error = 0;
+  float error = 0, last_error = 0, last_valid_error = 0;
   float derivative = 0;
-  int Kp = 120, Kd = 200;
-  float D_CLAMP  = 2.0f;         /* 微分限幅 */
+  int Kp = 100, Kd = 1000;
+  float D_FILTER = 0.5f;         /* 微分级低通 */
+  float D_CLAMP  = 0.2f;         /* 微分限幅(Kd*D 最大 ±300) */
   int steer = 0;
-  int MOTOR_BIAS = 20;           /* 右电机补偿 */
+  int MOTOR_BIAS = 0;           /* 右电机补偿 */
   int DEAD_PWM = 200;            /* 电机死区 */
-  int TURN_BOOST = 250;          /* 大偏差额外差速上限 */
-  int TURN_BOOST_K = 320;
-  int BASE_SPEED = 300;
-  int low_speed = 100;
+  int BASE_SPEED = 200;
+  int HOLD_SPEED = 120;          /* 短暂全白时的保持速度 */
+  int GAP_SPEED = 250;           /* 直线断路时的保持速度 */
+  int WHITE_HOLD = 30;           /* 连续全白帧数：约 300ms */
+  int GAP_HOLD = 80;             /* 直线断路保持帧数：约 800ms */
+  int LOST_TURN_PWM = 400;       /* 真正丢线后的持续找线速度 */
   State state = LINE_FOLLOW;
-  uint8_t started = 0;
   int last_dir = 0;       /* -1 左 / +1 右 / 0 居中 */
   uint8_t num_cross = 0;
   uint8_t in_black = 0;
-  /* ------六边形------ */
-  int hexagon = 0;
-  int start_time = 0;
-  int hexagon_turning = 0;
-  uint8_t enter1 = 0;
-  uint8_t enter2 = 0;
-  int hexagon_time = 0;
-  /* ---- 直角弯 ---- */
-  int TURN_TIME = 700, TURN_MIN = 80, TURN_FAST = 400, TURN_SLOW = -200;
-  int turning = 0, turn_dir = 0;
-  uint32_t turn_start_time = 0;
-  int TURN_COOL = 150;           /* 转弯后冷却，防自激 */
+  /* ------六边形环岛（简单版）------ */
+  int hex_state = 0;             /* 0正常 1等切点 2入口转弯 3环内 4顶点转弯 5出口转弯 6出环直行 7冷却 */
+  int hex_dir = 1;               /* +1 岛在右（右转环岛） / -1 岛在左（左转环岛） */
+  int hex_step = 0;              /* 入口：1 已见外侧脉冲 2 已见内侧脉冲 */
+  int hex_vertex = 0;            /* 已经过的顶点数 */
+  int hex_cue = 0;               /* 顶点信号连续帧数 */
+  int hex_stable = 0;            /* 连续只压中心的帧数 */
+  int hex_ready = 0;             /* 已经稳定压过线，可以判顶点/出口 */
+  int hex_exit_step = 0;         /* 出口：1 已见外侧脉冲 2 已见内侧脉冲 */
+  int hex_hold = 0;              /* 1 = 这一帧强制直行 */
+  int hex_ignore_side = 0;       /* +1 忽略右边两路，-1 忽略左边两路，0 不忽略 */
+  int hex_reset_pd = 0;          /* 1 = 这一帧把 P/D 状态清零 */
+  uint32_t hex_arm_time = 0;     /* 看到入口外侧脉冲的时间 */
+  uint32_t hex_enter_time = 0;   /* 开始处理环岛的时间 */
+  uint32_t hex_turn_start = 0;   /* 本次转弯开始时间 */
+  uint32_t hex_loop_start = 0;   /* 进环时间（用于忽略主线侧探头） */
+  uint32_t hex_lock_until = 0;   /* 这之前不判顶点 */
+  uint32_t hex_exit_time = 0;    /* 出口脉冲时间 */
+  uint32_t hex_straight_start = 0; /* 出环后强制直行的开始时间 */
+  uint32_t hex_cool_start = 0;   /* 冷却开始时间 */
+  int HEX_ENTRY_MS = 190;        /* 入口右转 30 度的时间（ms） */
+  int HEX_VERTEX_MS = 380;       /* 顶点右转 60 度的时间（ms，上限） */
+  int HEX_VERTEX_MIN_MS = 120;   /* 顶点转弯最短时间（ms） */
+  int HEX_EXIT_MS = 190;         /* 出口右转 30 度的时间（ms） */
+  int HEX_STRAIGHT_MS = 400;     /* 出环后先强制直行的时间（ms），避开切点再恢复识别 */
+  int HEX_COOL_MS = 800;         /* 强制直行之后，再冷却多久才允许识别环岛（ms） */
+  int HEX_LOCK_MS = 500;         /* 转弯后多久内不判顶点（ms） */
+  int HEX_BLIND_MS = 900;        /* 进环后忽略主线侧探头的时间（ms） */
+  int HEX_TURN_PWM = 300;        /* 转弯时快轮的 PWM */
+  int white_cnt = 0;             /* 连续全白帧数（丢线判定） */
+  /* ------连续直角弯------ */
+  int CORNER_CONFIRM = 2;        /* 外侧探头连续压线帧数 */
+  int CORNER_MIN_MS = 100;       /* 至少转这么久 */
+  int CORNER_MAX_MS = 700;       /* 找不回中心线的最大转弯时间 */
+  int CORNER_PWM = 300;          /* 直角弯转弯速度 */
+  int CORNER_COOL_MS = 150;      /* 转弯结束后的重新武装时间 */
+  int RECOVER_SPEED = 120;       /* 转弯后回正速度 */
+  int RECOVER_CENTER_FRAMES = 3; /* 中心误差稳定帧数 */
+  int RECOVER_MAX_MS = 400;      /* 回正最长时间 */
+  int corner_turning = 0;
+  int corner_dir = 0;
+  uint32_t corner_start_time = 0;
   uint32_t corner_cool_until = 0;
-  int corner_junc_cnt = 0;       /* 两相邻压线连续帧数 */
-  int pending_corner = 0;        /* 0 无 / +1 右 / -1 左：直角弯确认 */
-  uint32_t pending_corner_t = 0;
+  int corner_cue_cnt = 0;
+  int corner_cue_dir = 0;
+  int corner_recovering = 0;
+  uint32_t recover_start_time = 0;
+  int recover_center_cnt = 0;
 
   void Stop()
   {
@@ -171,7 +204,7 @@ int main(void)
 		  s[i] = HAL_GPIO_ReadPin(GPIOA,gpio_pin[i]);
 	  }
   }
-  float Calculate_Error()
+  float Calculate_Error(int ignore_side)
   {
 	  static const int weight[5] = {-2,-1,0,1,2};
 	  int sum = 0, num = 0;
@@ -179,6 +212,8 @@ int main(void)
 
 	  for (int i = 0; i < 5; i++)
 	  {
+		  if (ignore_side > 0 && i >= 3) continue;   /* 忽略右边两路 */
+		  if (ignore_side < 0 && i <= 1) continue;   /* 忽略左边两路 */
 		  if (sensor[i] == 0)
 		  {
 			  sum += weight[i];
@@ -193,9 +228,6 @@ int main(void)
 		  return (float)(((wmin < 0) ? wmin : wmax) * 100);
 	  return (float)(sum * 100 / num);
   }
-  /* ---- 直角弯检测防抖：每通道 3 帧取 2 多数表决 ---- */
-  uint8_t s_hist[5] = {0, 0, 0, 0, 0};
-
   HAL_Delay(1000);
   /* USER CODE END 2 */
 
@@ -208,138 +240,337 @@ int main(void)
 	  int black_num = (sensor[0] == 0) + (sensor[1] == 0) + (sensor[2] == 0) + (sensor[3] == 0) + (sensor[4] == 0);
 	  int all_white = (black_num == 0);
 	  int wide_black = (black_num >= 4);
-	  int ishexagon = (sensor[0] == 0 && sensor[1] == 1 && sensor[2] == 0 && sensor[3] == 1 && sensor[4] == 1) || (sensor[0] == 1 && sensor[1] == 1 && sensor[2] == 0 && sensor[3] == 1 && sensor[4] == 0) ;
-	  uint32_t now = HAL_GetTick();
+  uint32_t now = HAL_GetTick();
 
-	  /* 3/2 帧防抖 = 每个探头用最近 3 帧做“2 帧黑就算黑”的多数表决 */
-	  uint8_t fmask = 0;
-	  for (int i = 0; i < 5; i++)
+	  /* ================= 六边形环岛（简单版） =================
+	   * b0~b4 表示 5 路探头是否压线（1=压线）：
+	   *   入口（右转环岛）：b2+b4(外侧) -> b2+b3(内侧) -> 只压中心(切点)
+	   *   顶点：中心离线，右侧 b3/b4 压线；左转环岛换成 b0/b1
+	   *   出口（右转环岛）：b2+b0(外侧) -> b2+b1(内侧) -> 只压中心(切点)
+	   */
+	  int b0 = (sensor[0] == 0);
+	  int b1 = (sensor[1] == 0);
+	  int b2 = (sensor[2] == 0);
+	  int b3 = (sensor[3] == 0);
+	  int b4 = (sensor[4] == 0);
+	  int centerOnly = b2 && !b0 && !b1 && !b3 && !b4;
+
+	  hex_hold = 0;
+	  hex_ignore_side = 0;
+
+	  /* ---------- 状态 0：正常巡线，等入口 ---------- */
+	  if (hex_state == 0)
 	  {
-		  s_hist[i] = (uint8_t)(((s_hist[i] << 1) | (sensor[i] == 0)) & 0x07);
-		  uint8_t b = s_hist[i];
-		  uint8_t ones = (uint8_t)((b & 1) + ((b >> 1) & 1) + ((b >> 2) & 1));
-		  if (ones >= 2) fmask |= (uint8_t)(1u << i);
+		  if (b2 && b4 && !b3 && !b0 && !b1)        /* 右侧外侧脉冲：右转环岛 */
+		  {
+			  hex_state = 1;
+			  hex_dir = 1;
+			  hex_step = 1;
+			  hex_arm_time = now;
+			  hex_enter_time = now;
+		  }
+		  else if (b2 && b0 && !b1 && !b3 && !b4)   /* 左侧外侧脉冲：左转环岛 */
+		  {
+			  hex_state = 1;
+			  hex_dir = -1;
+			  hex_step = 1;
+			  hex_arm_time = now;
+			  hex_enter_time = now;
+		  }
+	  }
+	  /* ---------- 状态 1：已看到入口，保持直行等切点 ---------- */
+	  else if (hex_state == 1)
+	  {
+		  hex_hold = 1;
+		  if ((uint32_t)(now - hex_arm_time) > 400)   /* 等太久，放弃 */
+		  {
+			  hex_state = 0;
+		  }
+		  else if (hex_step == 1)
+		  {
+			  int inner = (hex_dir > 0) ? (b2 && b3 && !b4 && !b0 && !b1)
+			                           : (b2 && b1 && !b0 && !b3 && !b4);
+			  if (inner)
+			  {
+				  hex_step = 2;
+				  hex_arm_time = now;
+			  }
+		  }
+		  else if (hex_step == 2 && centerOnly)       /* 到切点 */
+		  {
+			  hex_state = 2;
+			  hex_turn_start = now;
+			  hex_vertex = 0;
+			  hex_hold = 0;
+		  }
+	  }
+	  /* ---------- 状态 2：入口转弯 30 度 ---------- */
+	  else if (hex_state == 2)
+	  {
+		  if ((uint32_t)(now - hex_turn_start) >= (uint32_t)HEX_ENTRY_MS)
+		  {
+			  hex_state = 3;
+			  hex_loop_start = now;
+			  hex_lock_until = now + HEX_LOCK_MS;
+			  hex_stable = 0;
+			  hex_ready = 0;
+			  hex_cue = 0;
+			  hex_exit_step = 0;
+			  hex_reset_pd = 1;
+		  }
+	  }
+	  /* ---------- 状态 3：环内巡线，找顶点 / 出口 ---------- */
+	  else if (hex_state == 3)
+	  {
+		  /* 进环后 900ms 内忽略主线那一侧的探头（右环岛忽略左边 s0/s1） */
+		  if ((uint32_t)(now - hex_loop_start) < (uint32_t)HEX_BLIND_MS)
+			  hex_ignore_side = (hex_dir > 0) ? -1 : +1;
+
+		  /* 连续“只压中心”的帧数，够了才允许判顶点/出口 */
+		  if (centerOnly)
+		  {
+			  if (hex_stable < 5) hex_stable++;
+			  if (hex_stable >= 5) hex_ready = 1;
+		  }
+		  else
+		  {
+			  hex_stable = 0;
+		  }
+
+		  /* 顶点：中心离线 + 岛这一侧压线，连续 2 帧 */
+		  if (!b2 && hex_ready && hex_vertex < 5 &&
+		      (uint32_t)now >= hex_lock_until)
+		  {
+			  int sideBlack;
+			  if (hex_dir > 0)
+				  sideBlack = (b3 || b4) && !b0 && !b1;
+			  else
+				  sideBlack = (b0 || b1) && !b3 && !b4;
+
+			  if (sideBlack) hex_cue++;
+			  else           hex_cue = 0;
+
+			  if (hex_cue >= 2)                 /* 连续 2 帧，开始转 60 度 */
+			  {
+				  hex_state = 4;
+				  hex_turn_start = now;
+				  hex_vertex++;
+				  hex_cue = 0;
+				  hex_ready = 0;
+				  hex_stable = 0;
+			  }
+		  }
+		  else
+		  {
+			  hex_cue = 0;
+		  }
+
+		  /* 出口：主线从另一侧汇入（外侧 -> 内侧 -> 只压中心） */
+		  if (b2 && hex_ready)
+		  {
+			  int exitOuter, exitInner;
+			  if (hex_dir > 0)          /* 右环岛：主线在左侧汇入 */
+			  {
+				  exitOuter = b0 && !b1 && !b3 && !b4;
+				  exitInner = b1 && !b0 && !b3 && !b4;
+			  }
+			  else                      /* 左环岛：主线在右侧汇入 */
+			  {
+				  exitOuter = b4 && !b3 && !b0 && !b1;
+				  exitInner = b3 && !b4 && !b0 && !b1;
+			  }
+
+			  if (hex_exit_step == 0 && exitOuter)
+			  {
+				  hex_exit_step = 1;
+				  hex_exit_time = now;
+			  }
+			  else if (hex_exit_step == 1 && exitInner)
+			  {
+				  hex_exit_step = 2;
+				  hex_exit_time = now;
+			  }
+			  else if (hex_exit_step == 2 && centerOnly)
+			  {
+				  hex_state = 5;            /* 到切点，开始出口转弯 */
+				  hex_turn_start = now;
+				  hex_exit_step = 0;
+			  }
+			  else if (hex_exit_step != 0 &&
+			           (uint32_t)(now - hex_exit_time) > 400)
+			  {
+				  hex_exit_step = 0;        /* 脉冲没接上，重新找 */
+			  }
+		  }
+
+		  /* 兜底：5 个顶点都过完，最后一条边走到头（全白）-> 直接出环 */
+		  if (hex_vertex >= 5 && black_num == 0)
+		  {
+			  hex_state = 5;
+			  hex_turn_start = now;
+			  hex_exit_step = 0;
+		  }
+	  }
+	  /* ---------- 状态 4：顶点转弯 60 度（找到线可提前结束） ---------- */
+	  else if (hex_state == 4)
+	  {
+		  if ((uint32_t)(now - hex_turn_start) >= (uint32_t)HEX_VERTEX_MS ||
+		      ((uint32_t)(now - hex_turn_start) >= (uint32_t)HEX_VERTEX_MIN_MS &&
+		       centerOnly))
+		  {
+			  hex_state = 3;
+			  hex_lock_until = now + HEX_LOCK_MS;
+			  hex_stable = 0;
+			  hex_ready = 0;
+			  hex_cue = 0;
+			  hex_exit_step = 0;
+			  hex_reset_pd = 1;
+		  }
+	  }
+	  /* ---------- 状态 5：出口转弯 30 度 ---------- */
+	  else if (hex_state == 5)
+	  {
+		  if ((uint32_t)(now - hex_turn_start) >= (uint32_t)HEX_EXIT_MS)
+		  {
+			  hex_state = 6;
+			  hex_straight_start = now;
+			  hex_vertex = 0;
+			  hex_stable = 0;
+			  hex_ready = 0;
+			  hex_cue = 0;
+			  hex_exit_step = 0;
+			  hex_reset_pd = 1;
+		  }
+	  }
+	  /* ---------- 状态 6：出环后先强制直行一段 ----------
+	   * 切点左右两边是镜像的：出环往东走，过切点后还会先看到 s2+s3、再看到 s2+s4，
+	   * 这和“入口外侧脉冲”长得一样，不直行一段时间就会被当成新环岛重新进去。
+	   */
+	  else if (hex_state == 6)
+	  {
+		  hex_hold = 1;
+		  if ((uint32_t)(now - hex_straight_start) >= (uint32_t)HEX_STRAIGHT_MS)
+		  {
+			  hex_state = 7;
+			  hex_cool_start = now;
+		  }
+	  }
+	  /* ---------- 状态 7：冷却，过一会再允许识别下一个环岛 ---------- */
+	  else if (hex_state == 7)
+	  {
+		  if ((uint32_t)(now - hex_cool_start) >= (uint32_t)HEX_COOL_MS)
+		  {
+			  hex_state = 0;
+			  hex_step = 0;
+		  }
 	  }
 
+	  /* 保护：整个环岛超过 15 秒还没处理完，放弃 */
+	  if (hex_state >= 1 && hex_state <= 5 &&
+	      (uint32_t)(now - hex_enter_time) > 15000)
+	  {
+		  hex_state = 6;
+		  hex_straight_start = now;
+	  }
 
-	  error = Calculate_Error() / 100;
-
+  /* 居中或偏一格都先按直线断路处理，避免进入断路瞬间直接转向 */
+  int centered_gap = (last_valid_error > -0.75f && last_valid_error < 0.75f);
+  int straight_gap = (last_valid_error > -1.1f && last_valid_error < 1.1f);
+  if (all_white)
+  {
+	  if (white_cnt < 100) white_cnt++;
+	  /* 直线断路不沿用最后偏差，否则会带着残差持续差速转向 */
+	  error = straight_gap ? 0.0f : last_valid_error;
+	  derivative = 0.0f;
+  }
+  else
+  {
+	  white_cnt = 0;
+	  error = Calculate_Error(hex_ignore_side) / 100.0f;
+	  last_valid_error = error;
+  }
 	  /* 微分d算法 */
-	  derivative = (error < 3.0f) ? (error - last_error) : 0.0f;
+	  derivative = (error < 3.0f) ? (D_FILTER * derivative + (1.0f - D_FILTER) * (error - last_error)) : 0.0f;
 	  if (derivative >  D_CLAMP) derivative =  D_CLAMP;
 	  if (derivative < -D_CLAMP) derivative = -D_CLAMP;
 
-	  /*----------六边形算法-----------*/
-	  if (ishexagon && hexagon == 0 && hexagon_turning == 0 && (enter1 != 2 && enter2 != 2 ) )
+	  /* 转弯刚结束：把 P/D 状态清零，避免微分项抖动 */
+	  if (hex_reset_pd)
 	  {
-		  hexagon = 1;
+		  error = 0.0f;
+		  derivative = 0.0f;
+		  last_error = 0.0f;
+		  last_valid_error = 0.0f;
+		  hex_reset_pd = 0;
 	  }
-	  if (hexagon ==1  && sensor[0] == 1 && sensor[1] == 1 && sensor[2] == 0 && sensor[3] == 1 && sensor[4] == 1)
+
+	  /* 等切点 / 刚出环：强制直行，别被分叉脉冲带偏、也别重新进环 */
+	  if (hex_hold)
 	  {
-		  start_time = HAL_GetTick();
-		  hexagon_turning = 1;
-		  hexagon = 0;
+		  error = 0.0f;
+		  derivative = 0.0f;
+		  last_error = 0.0f;
+		  corner_turning = 0;      /* 强制直行期间不允许直角弯逻辑接管 */
 	  }
-	  if ((uint32_t)(HAL_GetTick() - start_time) >=200 && hexagon_turning == 1)
+
+	  /*----------直角弯识别-----------*/
+	  /* 只认一侧外侧探头压线且中心、另一侧无黑，避开十字/断路 */
+	  int corner_right = (sensor[4] == 0 && sensor[2] == 1 && sensor[1] == 1 && sensor[0] == 1);
+	  int corner_left  = (sensor[0] == 0 && sensor[2] == 1 && sensor[3] == 1 && sensor[4] == 1);
+	  if (hex_state == 0 && !corner_turning && !wide_black &&
+	      now >= corner_cool_until && (corner_right || corner_left))
 	  {
-		  if (enter1 < 2)		enter1++;
-		  else if (enter1 == 3)
+		  int cdir = corner_right ? 1 : -1;
+		  if (cdir == corner_cue_dir) corner_cue_cnt++;
+		  else { corner_cue_dir = cdir; corner_cue_cnt = 1; }
+		  if (corner_cue_cnt >= CORNER_CONFIRM)
 		  {
-			  enter2++;
+			  corner_turning = 1;
+			  corner_dir = cdir;
+			  corner_start_time = now;
+			  corner_recovering = 0;
+			  corner_cue_cnt = 0;
+			  white_cnt = 0;
+			  error = 0.0f;
+			  derivative = 0.0f;
 		  }
-		  hexagon_turning = 0;
-	  }
-	  if (hexagon == 1)
-	  {
-		  error = 0;
-	  }
-	  if (hexagon_time == 0 && enter1 == 2)
-	  {
-		  hexagon_time = HAL_GetTick();
-	  }
-	  if((uint32_t)(HAL_GetTick()-hexagon_time)>=10000 && hexagon_time !=0)
-	  {
-		  enter1 = 3;
-	  }
-
-
-
-
-	  /*----------直角弯判断算法---------*/
-
-	  /* 两相邻压线连续帧数（用防抖后的掩码） */
-	  if ((fmask & 0x03) == 0x03 || (fmask & 0x18) == 0x18)
-	  {
-		  if (corner_junc_cnt < 100) corner_junc_cnt++;
 	  }
 	  else
 	  {
-		  corner_junc_cnt = 0;
-	  }
-
-	  /* 先直行一小段，看线还在不在（十字的线会继续，直角弯的线会消失） */
-	  int strong3_r = (fmask == 0x1C);
-	  int strong3_l = (fmask == 0x07);
-
-	  if (pending_corner != 0)
-	  {
-		  int pending_elapsed = (int)(now - pending_corner_t);
-
-		  if (all_white)                                           /* ① 线没了：确认直角弯 */
-		  {
-			  turning = 1;
-			  turn_start_time = pending_corner_t;
-			  turn_dir = pending_corner;
-			  pending_corner = 0;
-			  corner_junc_cnt = 0;
-		  }
-		  else if (wide_black && sensor[0] == 0 && sensor[4] == 0) /* ② 对称宽黑：是十字 */
-		  {
-			  pending_corner = 0;
-		  }
-		  else if (sensor[2] == 0 && black_num <= 2)               /* ③ 中间还有线：十字/曲线 */
-		  {
-			  pending_corner = 0;
-		  }
-		  else if (pending_elapsed >= 200)                         /* ④ 超时：宁可漏弯，交给丢线兜底 */
-		  {
-			  pending_corner = 0;
-		  }
-	  }
-	  else if (turning == 0 && started == 1 && !wide_black &&
-	           (int32_t)(now - corner_cool_until) >= 0)
-	  {
-		  if (corner_junc_cnt >= 2 || strong3_r || strong3_l)
-		  {
-			  int l2 = ((fmask & 0x03) == 0x03);
-			  int r2 = ((fmask & 0x18) == 0x18);
-			  pending_corner = (l2 && !r2) ? -1 : +1;
-			  pending_corner_t = now;
-		  }
+		  corner_cue_cnt = 0;
 	  }
 
 
 
-	  if (wide_black && !in_black)
+
+	  if (wide_black && sensor[0] == 0 && sensor[4] == 0)
 	  {
-		  in_black = 1;
-		  num_cross++;
+		  if (!in_black) { in_black = 1; num_cross++; }
+	  }
+	  else
+	  {
+		  in_black = 0;
 	  }
 
 	  /* 状态选择 */
+	  State prev_state = state;
 	  if (num_cross >=5)
 	  {
 		  state = FINISH;
 	  }
-	  else if (hexagon_turning)
+	  else if (hex_state == 2 || hex_state == 4 || hex_state == 5)
 	  {
 		  state = Hexagon_Turn;
 	  }
-	  else if (turning)
+	  else if (corner_turning)
 	  {
-		  state = Right_Turn;
+		  state = Corner_Turn;
 	  }
-	  else if (all_white)
+  else if (all_white && straight_gap && white_cnt < GAP_HOLD)
+  {
+      state = LINE_FOLLOW;
+  }
+  else if (white_cnt >= WHITE_HOLD)
 	  {
 		  state = LOST_LINE;
 	  }
@@ -347,22 +578,29 @@ int main(void)
 	  {
 		  state = LINE_FOLLOW;
 	  }
-	  else if (error >= 1.5f || error <= -1.5f)
-	  {
-		  state = TURN;
-	  }
 	  else
 	  {
-		  started = 1;
 		  state = LINE_FOLLOW;
 	  }
 
-	  /* 丢线记忆 */
-	  if (error < 3.0f)
+	  /* 从丢线状态重新找到线后，先低速回正 */
+	  if (prev_state == LOST_LINE && state == LINE_FOLLOW && !all_white && !corner_recovering)
 	  {
-		  last_error = error;
-		  if (!all_white)
-			  last_dir = (error <= -1.5f) ? -1 : ((error >= 1.5f) ? +1 : 0);
+		  corner_recovering = 1;
+		  recover_start_time = now;
+		  recover_center_cnt = 0;
+	  }
+
+	  /* 方向记忆：偏线/单侧宽黑时更新，丢线后仍记得往哪找 */
+	  last_error = error;
+	  if (!all_white)
+	  {
+		  int bl = (sensor[0] == 0) + (sensor[1] == 0);
+		  int br = (sensor[3] == 0) + (sensor[4] == 0);
+		  if (!(sensor[0] == 0 && sensor[4] == 0) && bl != br)
+			  last_dir = (br > bl) ? +1 : -1;
+	  else if (!(sensor[0] == 0 && sensor[4] == 0))
+		  last_dir = 0;
 	  }
 
 	  LeftMotor_Forward();
@@ -371,58 +609,72 @@ int main(void)
 	  switch (state)
 	  {
 	  case LINE_FOLLOW:                  /* 直线 */
-		  steer = (int)(Kp * error) + (int)(Kd * derivative);
-		  Set_Motor(BASE_SPEED - MOTOR_BIAS + steer, BASE_SPEED + MOTOR_BIAS - steer);
-		  break;
+      steer = (int)(Kp * error) + (int)(Kd * derivative);
+      int follow_speed = BASE_SPEED;
+      if (all_white && hex_state == 0)
+          follow_speed = straight_gap ? GAP_SPEED : HOLD_SPEED;
+      if (corner_recovering)
+      {
+          if (!all_white && error > -0.6f && error < 0.6f) recover_center_cnt++;
+          else recover_center_cnt = 0;
+          if (recover_center_cnt >= RECOVER_CENTER_FRAMES ||
+              (int32_t)(now - recover_start_time) >= RECOVER_MAX_MS)
+              corner_recovering = 0;
+          follow_speed = RECOVER_SPEED;
+      }
+      Set_Motor(follow_speed - MOTOR_BIAS + steer,
+                follow_speed + MOTOR_BIAS - steer);
+      break;
 	  case LOST_LINE:                    /* 丢线：朝最后偏差方向转 */
-		  if (last_dir < 0)          Set_Motor(0, 400);
-		  else if (last_dir > 0)     Set_Motor(400, 0);
-		  else                       Set_Motor(BASE_SPEED - MOTOR_BIAS, BASE_SPEED + MOTOR_BIAS);
-		  break;
-	  case TURN:                         /* 折线/曲线：降速 + 大偏差补差速 */
-	  {
-		  float mag = (error > 0) ? error : -error;
-		  int extra = 0;
-		  if (mag > 1.0f)
-		  {
-			  extra = (int)((mag - 1.0f) * TURN_BOOST_K);
-			  if (extra > TURN_BOOST) extra = TURN_BOOST;
-			  if (error < 0) extra = -extra;
-		  }
-		  steer = (int)(Kp * error) + (int)(Kd * derivative) + extra;
-		  Set_Motor(low_speed - MOTOR_BIAS + steer, low_speed + MOTOR_BIAS - steer);
-		  break;
-	  }
-	  case Right_Turn:                   /* 直角弯 */
-	  {
-		  int elapsed  = (int)(now - turn_start_time);
-		  int line_back = (sensor[2] == 0) &&
-		                  !(sensor[0] == 0 && sensor[1] == 0) &&
-		                  !(sensor[3] == 0 && sensor[4] == 0) && !wide_black;
-
-		  if ((elapsed >= TURN_MIN && line_back) || elapsed >= TURN_TIME)
-		  {
-			  last_error = 0;
-			  derivative = 0.0f;
-			  turning = 0;
-			  corner_cool_until = now + TURN_COOL;
-			  corner_junc_cnt = 0;
-		  }
-		  else
-		  {
-			  int fast = (turn_dir > 0) ? TURN_FAST : TURN_SLOW;
-			  int slow = (turn_dir > 0) ? TURN_SLOW : TURN_FAST;
-			  Set_Motor(fast, slow);
-		  }
-		  break;
-	  }
-	  case Hexagon_Turn:
-		  Set_Motor(0,200);
-		  break;
+      if (centered_gap)          Set_Motor(GAP_SPEED - MOTOR_BIAS,
+                                           GAP_SPEED + MOTOR_BIAS);
+      else if (last_dir < 0)     Set_Motor(0, LOST_TURN_PWM);
+      else if (last_dir > 0)     Set_Motor(LOST_TURN_PWM, 0);
+      else                       Set_Motor(HOLD_SPEED - MOTOR_BIAS,
+                                           HOLD_SPEED + MOTOR_BIAS);
+      break;
+	  case Corner_Turn:
+      if ((uint32_t)(now - corner_start_time) < (uint32_t)CORNER_MIN_MS)
+      {
+          if (corner_dir > 0) Set_Motor(CORNER_PWM, 0);
+          else                Set_Motor(0, CORNER_PWM);
+      }
+      else if (sensor[2] == 0 && !wide_black)
+      {
+          corner_turning = 0;
+          corner_cool_until = now + CORNER_COOL_MS;
+          corner_recovering = 1;
+          recover_start_time = now;
+          recover_center_cnt = 0;
+          white_cnt = 0;
+          error = 0.0f;
+          last_error = 0.0f;
+          derivative = 0.0f;
+          Set_Motor(RECOVER_SPEED - MOTOR_BIAS, RECOVER_SPEED + MOTOR_BIAS);
+      }
+      else if ((uint32_t)(now - corner_start_time) >= (uint32_t)CORNER_MAX_MS)
+      {
+          corner_turning = 0;
+          corner_cool_until = now + CORNER_COOL_MS;
+          corner_recovering = 1;
+          recover_start_time = now;
+          recover_center_cnt = 0;
+          white_cnt = 0;
+          Set_Motor(RECOVER_SPEED - MOTOR_BIAS, RECOVER_SPEED + MOTOR_BIAS);
+      }
+      else
+      {
+          if (corner_dir > 0) Set_Motor(CORNER_PWM, 0);
+          else                Set_Motor(0, CORNER_PWM);
+      }
+      break;
+	  case Hexagon_Turn:                 /* 六边形环岛：固定差速转弯 */
+	      if (hex_dir > 0) Set_Motor(HEX_TURN_PWM, 0);
+	      else             Set_Motor(0, HEX_TURN_PWM);
+	      break;
 	  case FINISH:
-		  turning = 0;
-		  Stop();
-		  break;
+      Stop();
+      break;
 	  }
 
 	  HAL_Delay(10);
