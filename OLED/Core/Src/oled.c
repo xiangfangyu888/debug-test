@@ -3,6 +3,14 @@
  *
  *  Created on: Sep 29, 2026
  *      Author: 123
+ *
+ * 接线（STM32F103C8T6）：
+ *   PB8  I2C1_SCL  → OLED SCL
+ *   PB9  I2C1_SDA  → OLED SDA
+ *   VCC  → 3.3V（模块标注 5V 的按模块说明接）
+ *   GND  → GND
+ *
+ * OLED 驱动芯片 SSD1306，I2C 7 位地址 0x3C（HAL 用 8 位地址 0x78）。
  */
 #include "oled.h"
 #include <ctype.h>
@@ -653,7 +661,7 @@ void OLED_Number(uint8_t x, uint8_t y, int32_t number)
  * I2C自检
  *
  * 屏幕不亮时用下面这些函数定位问题，不需要示波器。
- * 结论通过 PC13 闪烁（板上LED）和串口输出给出。
+ * 结论通过串口输出给出。
  * 注意：本工程 USART1 被重映射到 PB6(TX)/PB7(RX)，串口线要接在这两个脚。
  * ========================================================================== */
 
@@ -772,25 +780,12 @@ void OLED_ReportUart(void)
 }
 
 
-/* PC13闪灯：亮on_ms、灭off_ms，重复times次 */
-static void OLED_BlinkPC13(uint8_t times, uint16_t on_ms, uint16_t off_ms)
-{
-    for(uint8_t i = 0; i < times; i++)
-    {
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
-        HAL_Delay(on_ms);
-        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
-        HAL_Delay(off_ms);
-    }
-}
-
-
 /* I2C自检，放在 OLED_Init() 之后调用
  *
- * 探测 0x3C 和 0x3D 两个常见地址，用PC13闪烁+串口给出结论：
+ * 探测 0x3C 和 0x3D 两个常见地址，用串口给出结论：
  *   0x3C应答     -> 通信正常，不提示（屏不亮就是别的原因）
- *   只有0x3D应答 -> PC13慢闪3次：地址不对，把OLED_ADDR改成0x7A
- *   都不应答     -> PC13快闪10次：接线/上拉/供电有问题
+ *   只有0x3D应答 -> 地址不对，把OLED_ADDR改成0x7A
+ *   都不应答     -> 接线/上拉/供电有问题
  *
  * 返回1表示0x3C正常，0表示有问题
  */
@@ -811,13 +806,11 @@ uint8_t OLED_Diagnose(void)
         n = OLED_AppendStr(line, n, "OLED: only 0x3D answers, set OLED_ADDR to 0x7A\r\n");
         HAL_UART_Transmit(&huart1, (uint8_t *)line, n, OLED_I2C_TIMEOUT);
 
-        OLED_BlinkPC13(3, 500, 500);   /* 慢闪3次：地址不对 */
         return 0;
     }
 
     n = OLED_AppendStr(line, n, "OLED: no device! check SCL=PB8 SDA=PB9 pull-up 3.3V GND\r\n");
     HAL_UART_Transmit(&huart1, (uint8_t *)line, n, OLED_I2C_TIMEOUT);
 
-    OLED_BlinkPC13(10, 80, 120);       /* 快闪10次：线没通 */
     return 0;
 }

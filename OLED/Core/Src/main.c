@@ -2,7 +2,48 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : Main program body
+  * @brief          : 巡线小车 + OLED 菜单主程序（STM32F103C8T6）
+  *
+  * 引脚分配（STM32F103C8T6，LQFP48）：
+  *
+  *   ---- OLED 显示屏（I2C1，SSD1306，7 位地址 0x3C / HAL 地址 0x78）----
+  *   PB8   I2C1_SCL    输出 → OLED SCL
+  *   PB9   I2C1_SDA    双向 → OLED SDA
+  *
+  *   ---- 五路循迹传感器（内部上拉，低电平 = 压到黑线）----
+  *   PA0   GPIO 输入   out1
+  *   PA1   GPIO 输入   out2
+  *   PA2   GPIO 输入   out3
+  *   PA3   GPIO 输入   out4
+  *   PA4   GPIO 输入   out5
+  *
+  *   ---- 按键（内部上拉，低电平 = 按下）----
+  *   PA9   按键1   光标下移 / 切换选项
+  *   PA8   按键2   光标上移
+  *   PA10  按键3   进入子菜单 / 确认
+  *   PB15  按键4   返回上一级 / 循迹时急停
+  *
+  *   ---- 电机驱动 L298N（PWM 1kHz）----
+  *   PB0   GPIO 输出   L298N IN1   左轮方向 1
+  *   PB1   GPIO 输出   L298N IN2   左轮方向 2
+  *   PB10  GPIO 输出   L298N IN3   右轮方向 1
+  *   PB11  GPIO 输出   L298N IN4   右轮方向 2
+  *   PA15  TIM2_CH1    L298N ENA   左轮 PWM（调速）
+  *   PB3   TIM2_CH2    L298N ENB   右轮 PWM（调速，TIM2 部分重映射）
+  *
+  *   ---- 其它 ----
+  *   PA11  GPIO 输出   蜂鸣器（高电平响，过圈提示音）
+  *   PB4   GPIO 输出   LED1
+  *   PB5   GPIO 输出   LED2
+   *   PB6   USART1_TX   串口调试输出 → 串口/蓝牙模块 RXD（115200）
+  *   PB7   USART1_RX   串口调试输入 ← 串口/蓝牙模块 TXD
+  *   PA13  SWDIO       ST-Link 数据
+  *   PA14  SWCLK       ST-Link 时钟
+  *
+  * 说明：
+  *   - 主菜单：LED 控制 / 信息显示 / 循迹 / 扩展
+  *   - 循迹菜单选圈数后开始跑，跑完显示每圈用时
+  *   - 电机方向脚在 MX_GPIO_Init() 的 USER CODE 区初始化，PWM 脚在 HAL_TIM_MspPostInit()
   ******************************************************************************
   * @attention
   *
@@ -73,19 +114,6 @@ static void MX_TIM2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
-/* ==========================================================================
- * 巡线功能（算法来自 car 工程，控制参数和判据没有改）
- *
- * 和 car 工程相比只有三处“工程/接线”上的差异：
- *   1. PWM 用 OLED 工程的 TIM2：CH1(PA15) 左轮、CH2(PB3) 右轮；
- *   2. 电机方向脚 PB0/PB1/PB10/PB11 原来没有初始化，已在 MX_GPIO_Init() 里补上；
- *   3. 按赛题基础部分加了发车/过圈蜂鸣、自动计时和每圈用时显示。
- *
- * 2026-11-01 同步 car 工程新版：六边形环岛入口/出口改成“定时确认”，
- * 参数同步为 Kd=1100、BASE/HOLD/GAP=320/160/320、RECOVER=160 等。
- * ========================================================================== */
-
 /* 左轮、右轮正转 */
 static void LeftMotor_Forward(void)
 {
@@ -191,34 +219,36 @@ static void Sensor_Show(void)
     }
 }
 
-/* 循迹跑 laps 圈：跑完显示每圈用时，按键4返回 */
-static void Line_Follow_Run(int laps)
+/* 循迹跑 laps 圈：base_speed/kp/kd 用“参数设置”页里保存的值，
+ * 跑完显示每圈用时，按键4返回 */
+static void Line_Follow_Run(int laps, int base_speed, int kp, int kd)
 {
     /* ---------- 控制参数（car 工程原值） ---------- */
     int sensor[5] = {0};
     float error = 0, last_error = 0, last_valid_error = 0;
     float derivative = 0;
-    int Kp = 100, Kd = 1100;
-    float D_FILTER = 0.5f;         /* 微分级低通 */
-    float D_CLAMP  = 0.2f;         /* 微分限幅(Kd*D 最大 ±300) */
+    int Kp = kp, Kd = kd;
+    float D_FILTER = 0.25f;        /* 微分级低通（0.5 → 0.25，减轻滤波滞后） */
+    float D_CLAMP  = 0.4f;         /* 微分限幅（0.2 → 0.4，避免跳半格就被削平） */
     int steer = 0;
-    int MOTOR_BIAS = 0;           /* 右电机补偿 */
+    int MOTOR_BIAS = 15;           /* 右电机补偿（正值加速右轮/减速左轮，抵消向右画弧） */
     int DEAD_PWM = 200;            /* 电机死区 */
-    int BASE_SPEED = 320;
-    int HOLD_SPEED = 160;          /* 短暂全白时的保持速度 */
-    int GAP_SPEED = 320;           /* 直线断路时的保持速度 */
-    int WHITE_HOLD = 30;           /* 连续全白帧数：约 300ms */
-    int GAP_HOLD = 80;             /* 直线断路保持帧数：约 800ms */
-    int LOST_TURN_PWM = 400;       /* 真正丢线后的持续找线速度 */
+    int BASE_SPEED = base_speed;
+    int HOLD_SPEED = 160;          /* 丢线后没有方向时的直行保持速度（110 → 160） */
+    int GAP_SPEED = 220;           /* 直线断路时的保持速度 */
+    int WHITE_HOLD = 35;           /* 连续全白多少帧后才算真正丢线：约 350ms */
+    int GAP_HOLD = 35;             /* 直线断路保持帧数：约 350ms，保证 10cm 断路不会触发丢线转向 */
+    int LOST_TURN_PWM = 300;       /* 真正丢线后转向找线的速度（460 → 300，降低） */
     State state = LINE_FOLLOW;
     int last_dir = 0;       /* -1 左 / +1 右 / 0 居中 */
+    int last_dir_center_frames = 0; /* 连续居中帧数，避免 b2 单帧就把方向清掉 */
+    const int LAST_DIR_CLEAR_FRAMES = 20; /* 约 200ms 连续居中后才清除方向 */
     uint8_t num_cross = 0;
     uint8_t in_black = 0;
-    /* ------六边形环岛（简单版）------ */
+    /* ------六边形环岛------ */
     int hex_state = 0;             /* 0正常 1等切点 2入口转弯 3环内 4顶点转弯 5出口转弯 6出环回正 7冷却 */
     int hex_dir = 1;               /* +1 岛在右（右转环岛） / -1 岛在左（左转环岛） */
     int hex_step = 0;              /* 入口：1 已见外侧脉冲 2 已见内侧脉冲 */
-    int hex_vertex = 0;            /* 已经过的顶点数 */
     int hex_cue = 0;               /* 顶点信号连续帧数 */
     int hex_exit_step = 0;         /* 出口：1 已见外侧 2 已见内侧/超时，准备转弯 */
     int hex_exit_cue = 0;          /* 出口信号连续帧数 */
@@ -234,28 +264,32 @@ static void Line_Follow_Run(int laps)
     uint32_t hex_lock_until = 0;   /* 这之前不判顶点 */
     uint32_t hex_straight_start = 0; /* 出环后低速回正的开始时间 */
     uint32_t hex_cool_start = 0;   /* 冷却开始时间 */
-    int HEX_ENTRY_MS = 130;        /* 入口右转 30 度的时间（ms）；偏大就继续调小 */
-    int HEX_ENTRY_HOLD_MS = 300;   /* 内侧信号后再直行多久才开始入口转弯（ms） */
-    int HEX_ENTRY_TIMEOUT_MS = 600;/* 等入口信号的最长时间（ms） */
-    int HEX_VERTEX_MS = 380;       /* 顶点右转 60 度的时间（ms，上限） */
-    int HEX_EXIT_MS = 190;         /* 出口右转 30 度的时间（ms） */
-    int HEX_EXIT_HOLD_MS = 180;    /* 出口内侧信号后再直行多久（ms） */
+    int HEX_ENTRY_MS = 100;        /* 入口右转 30 度的时间（ms，140仍偏大 → 100） */
+    int HEX_ENTRY_HOLD_MS = 720;   /* 内侧信号后再直行多久才开始入口转弯（ms，560仍早 → 720） */
+    int HEX_ENTRY_INNER_TIMEOUT_MS = 600;/* 等入口内侧信号的最长时间（ms） */
+    int HEX_ENTRY_TIMEOUT_MS = 1500;/* 整个状态 1 兜底超时（ms，留足余量） */
+    int HEX_VERTEX_MS = 200;       /* 顶点右转 60 度的时间（ms，340 → 200，按实测 30°=100ms 两倍标定） */
+    int HEX_EXIT_MS = 100;         /* 出口右转 30 度的时间（ms，190 → 100 与实测入口一致） */
+    int HEX_EXIT_HOLD_MS = 600;    /* 出口内侧信号后再直行多久（ms，180 → 600 对齐入口比例） */
     int HEX_EXIT_OUTER_MS = 220;   /* 只看到出口外侧信号时的等待上限（ms） */
-    int HEX_EXIT_CONFIRM = 2;      /* 出口外侧/内侧连续确认帧数 */
-    int HEX_STRAIGHT_MS = 1000;    /* 出环后强制直行时间（ms），期间不识别新环岛 */
-    int HEX_EXIT_SPEED = 320;      /* 出环强制直行速度 */
+    int HEX_EXIT_CONFIRM = 1;      /* 出口外侧/内侧连续确认帧数（2 → 1，防漏判） */
+    int HEX_EXIT_MIN_MS = 3500;    /* 进环满多久后才允许识别出口（ms，替代顶点计数，避开入口残留） */
+    int HEX_STRAIGHT_MS = 700;     /* 出环后强制直行时间（ms，2000 → 700，防盲冲偏离） */
+    int HEX_EXIT_SPEED = 250;      /* 出环强制直行速度（320 → 250，与巡航一致） */
     int HEX_COOL_MS = 800;         /* 回正之后，再冷却多久才允许识别环岛（ms） */
     int HEX_LOCK_MS = 500;         /* 转弯后多久内不判顶点（ms） */
-    int HEX_BLIND_MS = 900;        /* 进环后忽略主线侧探头的时间（ms） */
+    int HEX_BLIND_MS = 400;        /* 进环后忽略主线侧探头的时间（ms，900 → 400，早点恢复向左纠偏） */
     int HEX_TIMEOUT_MS = 30000;    /* 整个环岛的最长处理时间（ms） */
     int HEX_TURN_PWM = 300;        /* 转弯时快轮的 PWM */
     int white_cnt = 0;             /* 连续全白帧数（丢线判定） */
-    /* ------连续直角弯------ */
-    int CORNER_CONFIRM = 2;        /* 外侧探头连续压线帧数 */
-    int CORNER_MIN_MS = 100;       /* 至少转这么久 */
-    int CORNER_MAX_MS = 700;       /* 找不回中心线的最大转弯时间 */
-    int CORNER_PWM = 300;          /* 直角弯转弯速度 */
+    int last_all_white = 0;        /* 上一帧是否全白，用于抑制重新压线时的 D 项冲击 */
+    /* ------连续直角弯 / 急转弯（按偏差触发，角度自适应）------ */
+    int CORNER_CONFIRM = 1;        /* 触发条件连续帧数（2 → 1，单帧即触发） */
+    int CORNER_MIN_MS = 40;        /* 最少转这么久（只防抖，尽量减少强制转角） */
+    int CORNER_MAX_MS = 1200;      /* 找不回中心线的最大转弯时间（90° 一定转得到） */
+    int CORNER_PWM = 300;          /* 急转弯速度（180 → 300，提高） */
     int CORNER_COOL_MS = 150;      /* 转弯结束后的重新武装时间 */
+    float TURN_ERROR_OFF = 1.2f;   /* |error| ≤ 1.2 就结束急转（线偏一格就停，剩下的交给 P/D） */
     int RECOVER_SPEED = 160;       /* 转弯后回正速度 */
     int RECOVER_CENTER_FRAMES = 3; /* 中心误差稳定帧数 */
     int RECOVER_MAX_MS = 400;      /* 回正最长时间 */
@@ -268,7 +302,7 @@ static void Line_Follow_Run(int laps)
     uint32_t recover_start_time = 0;
     int recover_center_cnt = 0;
 
-    /* ---------- 圈数、计时、蜂鸣器（新增，对应基础部分 4b/4c） ---------- */
+    /* ---------- 圈数、计时、蜂鸣器 ---------- */
     if (laps < 1) laps = 1;
     if (laps > 4) laps = 4;        /* lap_ms[] 只留了 4 圈 */
     int lap = 1;                   /* 现在第几圈 */
@@ -307,6 +341,8 @@ static void Line_Follow_Run(int laps)
 
         int black_num = (sensor[0] == 0) + (sensor[1] == 0) + (sensor[2] == 0) + (sensor[3] == 0) + (sensor[4] == 0);
         int all_white = (black_num == 0);
+        int line_reacquired = (last_all_white && !all_white && white_cnt >= 5);
+        last_all_white = all_white;
         int wide_black = (black_num >= 4);
         uint32_t now = HAL_GetTick();
 
@@ -322,6 +358,7 @@ static void Line_Follow_Run(int laps)
         {
             Stop();
             HAL_GPIO_WritePin(GPIOA, GPIO_PIN_11, GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4 | GPIO_PIN_5, GPIO_PIN_RESET);
             return;
         }
 
@@ -351,9 +388,9 @@ static void Line_Follow_Run(int laps)
         /* ---------- 状态 0：正常巡线，等入口 ---------- */
         if (hex_state == 0)
         {
-            /* 右侧外侧脉冲 = 右转环岛（岛在右）；左侧外侧脉冲 = 左转环岛（岛在左） */
-            int rightOuter = (b2 && b4 && !b3 && !b0 && !b1);
-            int leftOuter  = (b2 && b0 && !b1 && !b3 && !b4);
+            /* 右侧外侧脉冲 = 右转环岛（允许主线略偏到 b1）；左侧镜像 */
+            int rightOuter = ((b2 || b1) && b4 && !b3 && !b0);
+            int leftOuter  = ((b2 || b3) && b0 && !b1 && !b4);
             if (rightOuter || leftOuter)
             {
                 hex_state = 1;
@@ -367,21 +404,36 @@ static void Line_Follow_Run(int laps)
         else if (hex_state == 1)
         {
             hex_hold = 1;
-            if ((uint32_t)(now - hex_arm_time) > (uint32_t)HEX_ENTRY_TIMEOUT_MS)
+            if (wide_black || (b0 && b4) || (all_white && white_cnt >= 15))
             {
+                /* 看到十字/发车线，或连续全白 ≥150ms，不是环岛入口，撤回（不强切直角弯） */
                 hex_state = 0;
+                hex_hold = 0;
             }
             else if (hex_step == 1)
             {
-                /* 内侧只认转弯侧的 b3（右环岛）或 b1（左环岛），不要求 b2 压线 */
-                int inner = (hex_dir > 0) ? (b3 && !b0 && !b1)
-                                         : (b1 && !b0 && !b3 && !b4);
-                if (inner)
+                uint32_t dt = (uint32_t)(now - hex_arm_time);
+                if (dt > (uint32_t)HEX_ENTRY_INNER_TIMEOUT_MS)
                 {
-                    hex_step = 2;
-                    hex_arm_time = now;
-                    hex_inner_time = now;
+                    hex_state = 0;
+                    hex_hold = 0;
                 }
+                else
+                {
+                    int inner = (hex_dir > 0) ? (b3 && !b0)
+                                             : (b1 && !b4);
+                    if (inner)
+                    {
+                        hex_step = 2;
+                        hex_arm_time = now;
+                        hex_inner_time = now;
+                    }
+                }
+            }
+            else if ((uint32_t)(now - hex_arm_time) > (uint32_t)HEX_ENTRY_TIMEOUT_MS)
+            {
+                hex_state = 0;
+                hex_hold = 0;
             }
             else if (hex_step == 2 &&
                      (uint32_t)(now - hex_inner_time) >= (uint32_t)HEX_ENTRY_HOLD_MS)
@@ -389,7 +441,6 @@ static void Line_Follow_Run(int laps)
                 /* 固定延时到切点，不让中心探头提前触发转弯 */
                 hex_state = 2;
                 hex_turn_start = now;
-                hex_vertex = 0;
             }
         }
         /* ---------- 状态 2：入口转弯 30 度 ---------- */
@@ -405,52 +456,30 @@ static void Line_Follow_Run(int laps)
                 hex_reset_pd = 1;
             }
         }
-        /* ---------- 状态 3：环内（循线本身交给 LINE_FOLLOW），这里只找顶点 / 出口 ---------- */
+        /* ---------- 状态 3：环内（循线本身交给 LINE_FOLLOW），优先找出口，再判顶点 ---------- */
         else if (hex_state == 3)
         {
-            /* 进环后 900ms 内忽略主线那一侧的探头（右环岛忽略左边 s0/s1） */
+            /* 进环后 HEX_BLIND_MS 内忽略主线那一侧的探头（右环岛忽略左边 s0/s1） */
             if ((uint32_t)(now - hex_loop_start) < (uint32_t)HEX_BLIND_MS)
                 hex_ignore_side = (hex_dir > 0) ? -1 : 1;
 
-            /* 顶点：只数转弯侧最外探头（右环=s4，左环=s0），连续 2 帧确认。
-             * 不再要求另一侧无黑，避免车身偏一点就漏掉整个顶点计数。 */
-            if (hex_vertex < 5 && (uint32_t)now >= hex_lock_until)
-            {
-                int sideBlack = (hex_dir > 0) ? b4 : b0;
-
-                if (sideBlack) hex_cue++;
-                else           hex_cue = 0;
-
-                if (hex_cue >= 2)                 /* 连续 2 帧，开始转 60 度 */
-                {
-                    hex_state = 4;
-                    hex_turn_start = now;
-                    hex_vertex++;
-                }
-            }
-            else
-            {
-                hex_cue = 0;
-            }
-
-            /* 出口：经过5个顶点后，只看主线汇入侧，不要求中心压线 */
-            if (hex_vertex >= 5 && (uint32_t)now >= hex_lock_until)
+            /* 出口（不依赖顶点计数）：进环满 HEX_EXIT_MIN_MS 后，识别“主线汇入 + 环边”双线特征 */
+            if ((uint32_t)(now - hex_loop_start) >= (uint32_t)HEX_EXIT_MIN_MS)
             {
                 int exitOuter, exitInner;
-                if (hex_dir > 0)          /* 右环岛：主线在左侧汇入 */
+                if (hex_dir > 0)          /* 右环岛：主线在左侧 b0 汇入，环边在 b2/b3，中间 b1 留白 */
                 {
-                    exitOuter = b0 && !b3 && !b4;
-                    exitInner = b1 && !b3 && !b4;
+                    exitOuter = b0 && !b1 && (b2 || b3) && !b4;
+                    exitInner = b1 && !b4;
                 }
-                else                      /* 左环岛：主线在右侧汇入 */
+                else                      /* 左环岛：主线在右侧 b4 汇入 */
                 {
-                    exitOuter = b4 && !b0 && !b1;
-                    exitInner = b3 && !b0 && !b1;
+                    exitOuter = b4 && !b3 && (b2 || b1) && !b0;
+                    exitInner = b3 && !b0;
                 }
 
                 if (hex_exit_step == 0)
                 {
-                    /* 必须先看到外侧；单独一个内侧探头可能只是车身偏移，不能当出口 */
                     if (exitOuter) hex_exit_cue++;
                     else           hex_exit_cue = 0;
 
@@ -459,6 +488,8 @@ static void Line_Follow_Run(int laps)
                         hex_exit_step = 1;
                         hex_exit_time = now;
                         hex_exit_cue = 0;
+                        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_11, GPIO_PIN_SET);   /* 锁定出口短响提示 */
+                        beep_until = now + 60;
                     }
                 }
                 else if (hex_exit_step == 1)
@@ -483,13 +514,37 @@ static void Line_Follow_Run(int laps)
                 else if (hex_exit_step == 2 &&
                          (uint32_t)(now - hex_exit_time) >= (uint32_t)HEX_EXIT_HOLD_MS)
                 {
-                    hex_state = 5;            /* 不再等 b2 或全白，直接出口转弯 */
+                    hex_state = 5;            /* 延时到切点，直接出口转弯 */
                     hex_turn_start = now;
                     hex_exit_step = 0;
                     hex_exit_cue = 0;
                 }
+
+                /* 锁定出口后立刻强制直行，防止 P/D 被主线向反方向拽歪 */
+                if (hex_exit_step >= 1)
+                {
+                    hex_hold = 1;
+                }
             }
 
+            /* 顶点：未锁定出口时，只数转弯侧最外探头（右环=s4，左环=s0），单帧触发转 60 度 */
+            if (hex_state == 3 && hex_exit_step == 0 && (uint32_t)now >= hex_lock_until)
+            {
+                int sideBlack = (hex_dir > 0) ? b4 : b0;
+
+                if (sideBlack) hex_cue++;
+                else           hex_cue = 0;
+
+                if (hex_cue >= 1)                 /* 单帧触发，开始转 60 度 */
+                {
+                    hex_state = 4;
+                    hex_turn_start = now;
+                }
+            }
+            else
+            {
+                hex_cue = 0;
+            }
         }
         /* ---------- 状态 4：顶点转弯 60 度（固定时间，不要求中心压线） ---------- */
         else if (hex_state == 4)
@@ -497,7 +552,7 @@ static void Line_Follow_Run(int laps)
             if ((uint32_t)(now - hex_turn_start) >= (uint32_t)HEX_VERTEX_MS)
             {
                 hex_state = 3;
-                hex_lock_until = now + HEX_LOCK_MS;
+                hex_lock_until = now + (uint32_t)HEX_LOCK_MS;
                 hex_cue = 0;
                 hex_exit_step = 0;
                 hex_reset_pd = 1;
@@ -546,9 +601,13 @@ static void Line_Follow_Run(int laps)
             hex_reset_pd = 1;
         }
 
-        /* 居中或偏一格都先按直线断路处理 */
+        /* 环岛状态指示灯：亮 LED1(PB5)=识别到入口直行等切点(态1)，切到亮 LED2(PB4)=开始转弯/环内(态2~5) */
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, (hex_state == 1) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4, (hex_state >= 2 && hex_state <= 5) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+
+        /* 仅当丢线前确实压在中心(s2)才按直线断路置 0；已偏离时进白隙继续保持纠偏 */
         int centered_gap = (last_valid_error > -0.75f && last_valid_error < 0.75f);
-        int straight_gap = (last_valid_error > -1.1f && last_valid_error < 1.1f);
+        int straight_gap = (last_valid_error > -0.4f && last_valid_error < 0.4f);
         if (all_white)
         {
             if (white_cnt < 100) white_cnt++;
@@ -562,10 +621,18 @@ static void Line_Follow_Run(int laps)
             last_valid_error = error;
         }
 
-        /* 微分d算法 */
-        derivative = (error < 3.0f) ? (D_FILTER * derivative + (1.0f - D_FILTER) * (error - last_error)) : 0.0f;
-        if (derivative >  D_CLAMP) derivative =  D_CLAMP;
-        if (derivative < -D_CLAMP) derivative = -D_CLAMP;
+        /* 微分d算法：全白期间和刚重新压线的第一帧不计算 D，
+         * 避免 error 从 0 跳到 ±0.5 时 Kd 产生一次明显的转向冲击。 */
+        if (!all_white && !line_reacquired)
+        {
+            derivative = (error < 3.0f) ? (D_FILTER * derivative + (1.0f - D_FILTER) * (error - last_error)) : 0.0f;
+            if (derivative >  D_CLAMP) derivative =  D_CLAMP;
+            if (derivative < -D_CLAMP) derivative = -D_CLAMP;
+        }
+        else
+        {
+            derivative = 0.0f;
+        }
 
         /* 转弯刚结束：把 P/D 状态清零，避免微分项抖动 */
         if (hex_reset_pd)
@@ -586,23 +653,27 @@ static void Line_Follow_Run(int laps)
             corner_turning = 0;      /* 强制直行期间不允许直角弯逻辑接管 */
         }
 
-        /*---------- 直角弯识别 ----------*/
-        /* 外侧探头压线、中心离线、另一侧无黑；连续 2 帧确认 */
-        int corner_right = (b4 && !b2 && !b1 && !b0);
-        int corner_left  = (b0 && !b2 && !b3 && !b4);
+        /*---------- 急转弯识别（直角弯 / 120° 缓弯统一处理） ----------
+         * 右转：b4 外侧压线，b0/b1 对侧不压线；中心 b2 压线时要求 b3 也压线。
+         * 这样允许 b2+b3+b4，同时排除六边形入口的 b2+b4 图案。
+         * 左转做镜像判断。 */
+        int right_edge = b4 && !b0 && !b1 && (b3 || !b2);
+        int left_edge  = b0 && !b3 && !b4 && (b1 || !b2);
+        int turn_cue = right_edge ? 1 : (left_edge ? -1 : 0);
+
         if (hex_state == 0 && !corner_turning && !wide_black &&
-            now >= corner_cool_until && (corner_right || corner_left))
+            now >= corner_cool_until && turn_cue != 0)
         {
             corner_cue_cnt++;
             if (corner_cue_cnt >= CORNER_CONFIRM)
             {
                 corner_turning = 1;
-                corner_dir = corner_right ? 1 : -1;
+                corner_dir = turn_cue;
                 corner_start_time = now;
                 corner_recovering = 0;
                 corner_cue_cnt = 0;
                 white_cnt = 0;
-                error = 0.0f;
+                last_error = 0.0f;     /* 清 P/D，防止刚进转弯时 D 项跳一下 */
                 derivative = 0.0f;
             }
         }
@@ -623,7 +694,7 @@ static void Line_Follow_Run(int laps)
             in_black = 0;
         }
 
-        /* ---------- 计圈（新增）：每圈经过 CROSS_PER_LAP 次宽黑 ---------- */
+        /* ---------- 计圈：每圈经过 CROSS_PER_LAP 次宽黑 ---------- */
         if (num_cross >= CROSS_PER_LAP * lap)
         {
             lap_ms[lap] = now - lap_start;
@@ -691,9 +762,23 @@ static void Line_Follow_Run(int laps)
             int br = b3 + b4;       /* 右边几路压线 */
             if (!(b0 && b4))        /* 两侧最外同时压线（十字）时不更新 */
             {
-                if (br > bl)      last_dir = 1;
-                else if (bl > br) last_dir = -1;
-                else              last_dir = 0;
+                if (br > bl)
+                {
+                    last_dir = 1;
+                    last_dir_center_frames = 0;
+                }
+                else if (bl > br)
+                {
+                    last_dir = -1;
+                    last_dir_center_frames = 0;
+                }
+                else
+                {
+                    /* 只有中心压线时先保留上一次左右方向，防止
+                     * b3+b4 -> b2 -> 全白 时把方向清成 0。 */
+                    if (last_dir_center_frames < 1000) last_dir_center_frames++;
+                    if (last_dir_center_frames >= LAST_DIR_CLEAR_FRAMES) last_dir = 0;
+                }
             }
         }
 
@@ -723,8 +808,9 @@ static void Line_Follow_Run(int laps)
                   follow_speed + MOTOR_BIAS - steer, DEAD_PWM);
         break;
         case LOST_LINE:                    /* 丢线：朝最后偏差方向转 */
-        if (centered_gap)          Set_Motor(GAP_SPEED - MOTOR_BIAS,
-                                             GAP_SPEED + MOTOR_BIAS, DEAD_PWM);
+        if (centered_gap && white_cnt < 15)   /* 刚丢线时先按断路直行，超过 ~150ms 还没线就按方向找线 */
+            Set_Motor(GAP_SPEED - MOTOR_BIAS,
+                      GAP_SPEED + MOTOR_BIAS, DEAD_PWM);
         else if (last_dir < 0)     Set_Motor(0, LOST_TURN_PWM, DEAD_PWM);
         else if (last_dir > 0)     Set_Motor(LOST_TURN_PWM, 0, DEAD_PWM);
         else                       Set_Motor(HOLD_SPEED - MOTOR_BIAS,
@@ -733,11 +819,12 @@ static void Line_Follow_Run(int laps)
         case Corner_Turn:
         {
             uint32_t corner_ms = (uint32_t)(now - corner_start_time);
-            int line_found = (b2 && !wide_black);   /* 中心重新压线 */
+            /* 线回到中心附近就算转到位：90° 会转到 ~90°，120° 只转到 ~60° 自动停（全白不算回中） */
+            int line_centered = (!all_white && error > -TURN_ERROR_OFF && error < TURN_ERROR_OFF);
 
-            /* 转够最短时间并且找到线，或者到了最长转时限 -> 结束 */
+            /* 转够最短时间且线已回中心，或者到了最长转时限 -> 结束 */
             if (corner_ms >= (uint32_t)CORNER_MAX_MS ||
-                (corner_ms >= (uint32_t)CORNER_MIN_MS && line_found))
+                (corner_ms >= (uint32_t)CORNER_MIN_MS && line_centered))
             {
                 corner_turning = 0;
                 corner_cool_until = now + CORNER_COOL_MS;
@@ -771,8 +858,9 @@ static void Line_Follow_Run(int laps)
         HAL_Delay(10);
     }
 
-    /* ---------- 停车、显示成绩（基础部分 4b/4c） ---------- */
+    /* ---------- 停车、显示成绩 ---------- */
     Stop();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4 | GPIO_PIN_5, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_11, GPIO_PIN_SET);
     HAL_Delay(200);
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_11, GPIO_PIN_RESET);
@@ -804,6 +892,221 @@ static void Line_Follow_Run(int laps)
             if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
             {
                 break;
+            }
+        }
+    }
+}
+
+/* ==========================================================================
+ * 参数设置与掉电保存
+ *
+ * 三个参数：基础速度、Kp、Kd，存在内部 Flash 的最后一页。
+ * STM32F103C8T6：Flash 64KB，页大小 1KB，最后一页地址 0x0800FC00。
+ * ========================================================================== */
+static int32_t g_base_speed = 250;    /* 基础速度，影响巡线快慢（参数页可改） */
+static int32_t g_kp = 160;            /* 巡线比例参数（110 → 160，增强直线纠偏） */
+static int32_t g_kd = 800;            /* 巡线微分参数（配合 D_CLAMP=0.4，D项峰值 ±320） */
+
+static const uint32_t PARAM_ADDR  = 0x0800FC00u;   /* Flash 最后一页首地址 */
+static const uint32_t PARAM_MAGIC = 0x5A5A202Fu;   /* 存过参数的标志（改这个数 = 旧存档作废，用新默认值） */
+
+/* 上电从 Flash 读参数；没存过或者校验不对就保持默认值 */
+static void Param_Load(void)
+{
+    uint32_t *flash = (uint32_t *)(uintptr_t)PARAM_ADDR;
+
+    if (flash[0] != PARAM_MAGIC)
+    {
+        return;
+    }
+    if (flash[4] != (flash[0] + flash[1] + flash[2] + flash[3]))   /* 校验和 */
+    {
+        return;
+    }
+    g_base_speed = (int32_t)flash[1];
+    g_kp         = (int32_t)flash[2];
+    g_kd         = (int32_t)flash[3];
+}
+
+/* 保存参数：擦掉最后一页，再写 5 个字（标志、3 个参数、校验和）。
+ * 成功返回 1，失败返回 0 */
+static int Param_Save(void)
+{
+    FLASH_EraseInitTypeDef erase = {0};
+    uint32_t page_error = 0;
+    uint32_t buf[5];
+    int i;
+
+    buf[0] = PARAM_MAGIC;
+    buf[1] = (uint32_t)g_base_speed;
+    buf[2] = (uint32_t)g_kp;
+    buf[3] = (uint32_t)g_kd;
+    buf[4] = buf[0] + buf[1] + buf[2] + buf[3];
+
+    HAL_FLASH_Unlock();
+
+    erase.TypeErase = FLASH_TYPEERASE_PAGES;
+    erase.PageAddress = PARAM_ADDR;
+    erase.NbPages = 1;
+    if (HAL_FLASHEx_Erase(&erase, &page_error) != HAL_OK)
+    {
+        HAL_FLASH_Lock();
+        return 0;
+    }
+
+    for (i = 0; i < 5; i++)
+    {
+        /* F1 硬件每次只写 16 位：HAL 里的 FLASH_TYPEPROGRAM_WORD 会自己拆成 2 次半字写，
+         * 所以这里传 32 位数据、4 字节对齐的地址就行，一共写 20 字节 */
+        if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, PARAM_ADDR + i * 4, buf[i]) != HAL_OK)
+        {
+            HAL_FLASH_Lock();
+            return 0;
+        }
+    }
+
+    HAL_FLASH_Lock();
+    return 1;
+}
+
+/* 读按键：返回 1~4，没按返回 0；按下后等松手，避免连续加减 */
+static int Key_Read(void)
+{
+    if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+    {
+        HAL_Delay(30);
+        if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET)
+        {
+            while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET) { }
+            return 1;
+        }
+    }
+    else if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8) == GPIO_PIN_RESET)
+    {
+        HAL_Delay(30);
+        if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8) == GPIO_PIN_RESET)
+        {
+            while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8) == GPIO_PIN_RESET) { }
+            return 2;
+        }
+    }
+    else if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET)
+    {
+        HAL_Delay(30);
+        if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET)
+        {
+            while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET) { }
+            return 3;
+        }
+    }
+    else if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+    {
+        HAL_Delay(30);
+        if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+        {
+            while (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET) { }
+            return 4;
+        }
+    }
+    return 0;
+}
+
+/* 参数设置页：
+ *   按键1/2 移动光标；按键3 进入修改（修改时按键1 减、按键2 加、按键3 确定）；
+ *   光标在“Save”上按按键3 = 存进 Flash 并退出；按键4 = 不保存退出 */
+static void Params_Menu(void)
+{
+    int cursor = 0;                   /* 0=Base 1=Kp 2=Kd 3=Save */
+    int editing = 0;                  /* 1 = 正在改当前参数 */
+    int edit_value = 0;
+    int value[3];
+    int step[3] = {10, 10, 100};      /* 每次加减的步长 */
+    int low[3]  = {100, 0, 0};        /* 下限 */
+    int high[3] = {999, 500, 3000};   /* 上限 */
+    int key;
+
+    value[0] = (int)g_base_speed;
+    value[1] = (int)g_kp;
+    value[2] = (int)g_kd;
+
+    while (Key_Read() != 0) { }   /* 等进入这一页的按键松开，免得直接进“修改” */
+
+    while (1)
+    {
+        /* ---------- 显示 ---------- */
+        OLED_Clear();
+        OLED_ShowString(0, 0, editing ? "Edit" : "Params");
+        OLED_ShowString(8, 1, "Base");
+        OLED_ShowString(8, 2, "Kp");
+        OLED_ShowString(8, 3, "Kd");
+        OLED_ShowString(8, 4, "Save");
+        OLED_Number(40, 1, (editing && cursor == 0) ? edit_value : value[0]);
+        OLED_Number(40, 2, (editing && cursor == 1) ? edit_value : value[1]);
+        OLED_Number(40, 3, (editing && cursor == 2) ? edit_value : value[2]);
+        OLED_ShowString(0, cursor + 1, editing ? "*" : ">");
+        OLED_ShowString(0, 7, editing ? "k1:low k2:high k3:ok" : "k3:set k4:back");
+        OLED_Update();
+
+        /* ---------- 按键 ---------- */
+        key = Key_Read();
+        if (key == 0)
+        {
+            continue;
+        }
+
+        if (editing)
+        {
+            if (key == 1)                       /* 减 */
+            {
+                edit_value -= step[cursor];
+                if (edit_value < low[cursor]) edit_value = high[cursor];
+            }
+            else if (key == 2)                  /* 加 */
+            {
+                edit_value += step[cursor];
+                if (edit_value > high[cursor]) edit_value = low[cursor];
+            }
+            else if (key == 3)                  /* 确定 */
+            {
+                value[cursor] = edit_value;
+                editing = 0;
+            }
+            else                               /* 按键4：放弃这次修改 */
+            {
+                editing = 0;
+            }
+        }
+        else
+        {
+            if (key == 1)                       /* 光标下移 */
+            {
+                cursor++;
+                if (cursor > 3) cursor = 0;
+            }
+            else if (key == 2)                  /* 光标上移 */
+            {
+                cursor--;
+                if (cursor < 0) cursor = 3;
+            }
+            else if (key == 3)
+            {
+                if (cursor == 3)               /* Save：写 Flash 后退出 */
+                {
+                    g_base_speed = value[0];
+                    g_kp = value[1];
+                    g_kd = value[2];
+                    OLED_Clear();
+                    OLED_ShowString(0, 1, Param_Save() ? "Saved" : "Save fail");
+                    OLED_Update();
+                    HAL_Delay(800);
+                    return;
+                }
+                editing = 1;                   /* 进入修改 */
+                edit_value = value[cursor];
+            }
+            else                               /* 按键4：不保存退出 */
+            {
+                return;
             }
         }
     }
@@ -846,6 +1149,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   OLED_Init();
   OLED_Diagnose();
+  Param_Load();     /* 从 Flash 读回上次保存的参数（赛题 6.2） */
 
   /* USER CODE END 2 */
 
@@ -882,7 +1186,6 @@ int main(void)
 				  {
 					  cursor = 0;
 				  }
-				  HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
 			  }
 			  last_key1 = GPIO_PIN_RESET;
 		  }
@@ -902,7 +1205,6 @@ int main(void)
 				  {
 					  cursor = 3;
 				  }
-				  HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
 			  }
 					last_key2 = GPIO_PIN_RESET;
 		  }
@@ -933,6 +1235,8 @@ int main(void)
 		  {
 			  OLED_ShowString(0, 7, ">");
 		  }
+		  OLED_Update();    /* 把主菜单刷到屏上（原来漏了这一句，所以上电看不到主界面） */
+
 		  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET)    /*按下按键3进入子菜单*/
 		  {
 			  if (cursor == 0)   /*子菜单1：led*/
@@ -990,6 +1294,9 @@ int main(void)
 											  OLED_Update();
 
 											  }
+										  /* 等按键1松手：一次按下只翻转一次（消抖），按住不会来回闪 */
+										  while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_9) == GPIO_PIN_RESET) { }
+										  HAL_Delay(20);
 									  }
 								  }
 								  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8) == GPIO_PIN_RESET)     /*按下按键2，退出循环，进入两灯交替闪烁*/
@@ -1001,6 +1308,16 @@ int main(void)
 										  break;
 									  }
 
+								  }
+								  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)    /*按键4：关灯并返回主菜单*/
+								  {
+									  HAL_Delay(40);
+									  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+									  {
+									  	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4, GPIO_PIN_RESET);
+									  	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET);
+									  	goto back;
+									  }
 								  }
 							  }
 						  }
@@ -1082,27 +1399,17 @@ int main(void)
 					  OLED_Number(25,5,a);
 					  OLED_Update();
 					  uint8_t  data;
-					  int fu = 0;    /*正负号判断*/
-					  int sum = 0;
+					  int fu = 0;    /*正负号判断：收到 '-' 就置 1*/
+					  int sum = 0;   /*始终按正数累加，最后再取负*/
 					  char order[20] = {0};    /*存储get a命令*/
 					  int i = 0;
-					  int T = 0;
 					  while(HAL_UART_Receive(&huart1,&data,1,200)==HAL_OK)   /*200ms内没接收到数据则判断为发送结束*/
 					  {
 
 							  if (data>='0' && data<='9' )    /*输入的是数字*/
 							  {
-								  sum = sum*10 + (data - '0');     /*字符转换为整形*/
-								  if (fu == 1 && T == 0 )    /*为负数*/
-								  {
-									  a = -sum;
-									  sum = -sum;
-									  T = 1;
-								  }
-								  else       /*为正数*/
-								  {
-									  a = sum;
-								  }
+								  sum = sum*10 + (data - '0');     /*字符转换为整形（不要在这里变号）*/
+								  a = (fu == 1) ? -sum : sum;      /*有 '-' 就是负数*/
 							  }
 							  else if (data == '-')
 							  {
@@ -1168,7 +1475,6 @@ int main(void)
 							  {
 								  cursor1 = 0;
 							  }
-							  HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
 						  }
 						  last_lf_key1 = GPIO_PIN_RESET;
 					  }
@@ -1188,7 +1494,6 @@ int main(void)
 							  {
 								  cursor1 = 2;
 							  }
-							  HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
 						  }
 						  last_lf_key2 = GPIO_PIN_RESET;
 					  }
@@ -1229,21 +1534,21 @@ int main(void)
 							  }
 							  else if (cursor1 == 1)
 							  {
-								  Line_Follow_Run(1); /* 跑一圈，按键4返回 */
+								  Line_Follow_Run(1, g_base_speed, g_kp, g_kd); /* 跑一圈，按键4返回 */
 							  }
 							  else
 							  {
-								  Line_Follow_Run(2); /* 跑两圈，按键4返回 */
+								  Line_Follow_Run(2, g_base_speed, g_kp, g_kd); /* 跑两圈，按键4返回 */
 							  }
 						  }
 					  }
 				  }
 			  }
-			  else if (cursor == 3)   /*子菜单4：拓展功能（后面做，先留入口，按键4返回主菜单）*/
+			  else if (cursor == 3)   /*子菜单4：拓展功能*/
 			  {
 				  while (1)
 				  {
-					  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
+					  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)    /*按键4返回主菜单*/
 					  {
 						  HAL_Delay(40);
 						  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_RESET)
@@ -1254,8 +1559,19 @@ int main(void)
 
 					  OLED_Clear();
 					  OLED_ShowString(0, 1, "Extension");
-					  OLED_ShowString(0, 3, "key4: back");
+					  OLED_ShowString(10, 3, "Params");
+					  OLED_ShowString(0, 3, ">");
+					  OLED_ShowString(0, 7, "k3:enter k4:back");
 					  OLED_Update();
+
+					  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET)    /*按键3进入参数设置*/
+					  {
+						  HAL_Delay(40);
+						  if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_10) == GPIO_PIN_RESET)
+						  {
+							  Params_Menu();
+						  }
+					  }
 				  }
 			  }
 
@@ -1438,25 +1754,14 @@ static void MX_GPIO_Init(void)
   /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_11, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4|GPIO_PIN_5, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin : PC13 */
-  GPIO_InitStruct.Pin = GPIO_PIN_13;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
   /*Configure GPIO pins : PA0 PA1 PA2 PA3
                            PA4 PA8 PA9 PA10 */
